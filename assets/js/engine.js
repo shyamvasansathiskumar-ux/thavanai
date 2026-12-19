@@ -814,12 +814,150 @@ INSERT INTO data_category (name, is_sensitive) VALUES
     return SQL;
   }
 
+  // ------------------------------------------------------------------ CSV import
+  /*
+   * Most clubs already keep a sheet of the forms they ran. This brings that sheet in, under exactly
+   * the same rules as the Add form, and all or nothing: if any line is wrong, nothing is saved and
+   * every problem is listed with its line number.
+   *
+   * What it refuses, besides everything the Add form refuses:
+   *   - columns it doesn't know (a sheet with a "phone" or "email" column is a list of people, not a register)
+   *   - cells that start like a spreadsheet formula (= + - @), which run when the sheet is opened again
+   *   - more than 500 lines or 200 KB, a quote left open, two identical lines
+   */
+  const CSV_MAX_BYTES = 200000, CSV_MAX_ROWS = 500;
+  const CSV_COLUMNS = {
+    event: "Event name", event_date: "Event date (only if two events share a name)", club: "Club (admin only, if two clubs share an event name)",
+    purpose: "Purpose", source: "Collected through", people: "Number of people", stored_at: "Stored at",
+    collected_on: "Collected on", kinds: "Kinds of data, separated by ;", policy: "Retention policy", days: "Days (for the two day-based policies)"
+  };
+  const CSV_REQUIRED = ["event", "purpose", "source", "people", "stored_at", "collected_on", "kinds", "policy"];
+
+  /** RFC 4180: commas, double quotes, "" inside quotes, CRLF or LF. Returns rows of cells with their line numbers. */
+  function parseCsv(text) {
+    if (typeof text !== "string") throw new ValidationError("The file could not be read as text.");
+    if (new TextEncoder().encode(text).length > CSV_MAX_BYTES) throw new ValidationError("The file is larger than 200 KB. Split it into smaller files.");
+    const s = text.replace(/^\uFEFF/, "");
+    const rows = [];
+    let row = [], cell = "", q = false, line = 1, rowLine = 1, i = 0;
+    const endCell = () => { row.push(cell); cell = ""; };
+    const endRow = () => { endCell(); if (row.some((c) => c.trim() !== "")) rows.push({ line: rowLine, cells: row }); row = []; rowLine = line; };
+    while (i < s.length) {
+      const c = s[i];
+      if (q) {
+        if (c === '"') { if (s[i + 1] === '"') { cell += '"'; i += 2; continue; } q = false; i++; continue; }
+        if (c === "\n") line++;
+        cell += c; i++; continue;
+      }
+      if (c === '"') { if (cell.trim() !== "") throw new ValidationError("Line " + line + ": a quote in the middle of a cell. Put the whole cell in quotes and double the quote inside it."); q = true; cell = ""; i++; continue; }
+      if (c === ",") { endCell(); i++; continue; }
+      if (c === "\r") { i++; continue; }
+      if (c === "\n") { line++; endRow(); i++; continue; }
+      cell += c; i++;
+    }
+    if (q) throw new ValidationError("Line " + rowLine + ": a quote is opened and never closed.");
+    if (cell !== "" || row.length) { line++; endRow(); }
+    return rows;
+  }
+
+  function csvDate(v) {
+    const s = String(v || "").trim();
+    let m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (m) return s;
+    m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(s);
+    if (m) return m[3] + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0");
+    return null;
+  }
+  const norm = (v) => String(v || "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
+  function pickEnum(en, v, aliases) {
+    const n = norm(v);
+    for (const k of Object.keys(en)) { const e = en[k]; if (e && e.name && (norm(e.name) === n || norm(e.label) === n)) return e; }
+    return aliases && aliases[n] ? en[aliases[n]] : null;
+  }
+
+  class CsvImporter {
+    constructor(db, user, today) { this.db = db; this.user = user; this.today = today || Dates.today(); }
+    /** A template with the right header and one example line (an event from this user's club, if any). */
+    template() {
+      const evs = new EventDao(this.db, this.user, this.today).findAll();
+      const ev = evs.find((e) => e.date <= this.today) || evs[0];
+      const ex = [ev ? ev.name : "Hack the Campus", "Registrations for the event", "Google Form", "120", "Club Google Drive, Registrations sheet",
+        ev ? Dates.format(ev.date) : Dates.format(this.today), "Name; Phone number", "Number of days after the event", "30"];
+      const q = (c) => (/[",\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c);
+      return ["event", "purpose", "source", "people", "stored_at", "collected_on", "kinds", "policy", "days"].join(",") + "\n" + ex.map(q).join(",") + "\n";
+    }
+    /** Reads and checks every line. Saves nothing. Returns { collections, errors }. */
+    check(text) {
+      const rows = parseCsv(text);
+      if (!rows.length) throw new ValidationError("The file is empty.");
+      const head = rows[0].cells.map((c) => norm(c).replace(/ /g, "_"));
+      const errors = [], collections = [];
+      const unknown = head.filter((c) => !CSV_COLUMNS[c]);
+      if (unknown.length) throw new ValidationError("Line 1: unknown column" + (unknown.length > 1 ? "s " : " ") + unknown.map((c) => '"' + c + '"').join(", ") + ". Thavanai keeps facts about data, never the data itself. Allowed columns: " + Object.keys(CSV_COLUMNS).join(", ") + ".");
+      const dup = head.find((c, k) => head.indexOf(c) !== k);
+      if (dup) throw new ValidationError('Line 1: the column "' + dup + '" appears twice.');
+      const missing = CSV_REQUIRED.filter((c) => !head.includes(c));
+      if (missing.length) throw new ValidationError("Line 1: missing column" + (missing.length > 1 ? "s " : " ") + missing.join(", ") + ".");
+      const body = rows.slice(1);
+      if (!body.length) throw new ValidationError("The file has a header but no lines to import.");
+      if (body.length > CSV_MAX_ROWS) throw new ValidationError("The file has " + body.length + " lines. Import at most " + CSV_MAX_ROWS + " at a time.");
+      const events = new EventDao(this.db, this.user, this.today).findAll();
+      const cats = new CategoryDao(this.db).findAll();
+      const seen = new Map();
+      for (const r of body) {
+        const at = (msg) => errors.push({ line: r.line, message: msg });
+        if (r.cells.length !== head.length) { at("has " + r.cells.length + " cells; the header has " + head.length + "."); continue; }
+        const v = {};
+        head.forEach((c, k) => { v[c] = r.cells[k]; });
+        const formula = head.find((c) => /^[=+\-@\t\r]/.test(v[c]));
+        if (formula) { at('the "' + formula + '" cell starts with ' + JSON.stringify(v[formula][0]) + ", like a spreadsheet formula. Remove that character."); continue; }
+        try {
+          let match = events.filter((e) => norm(e.name) === norm(v.event));
+          if (v.event_date) { const dd = csvDate(v.event_date); match = match.filter((e) => e.date === dd); }
+          if (v.club) match = match.filter((e) => norm(e.clubName) === norm(v.club));
+          if (!match.length) throw new ValidationError('no event called "' + TextGuard.clean(v.event).slice(0, 60) + '"' + (v.event_date ? " on that date" : "") + " in " + (this.user.clubId != null ? "your club" : "any club") + ". Add the event first.");
+          if (match.length > 1) throw new ValidationError('"' + match[0].name + '" matches ' + match.length + " events. Add an event_date" + (this.user.clubId == null ? " or club" : "") + " column to say which.");
+          const source = pickEnum(Source, v.source, { google: "GOOGLE_FORM", "google forms": "GOOGLE_FORM", paper: "PAPER_FORM", "paper forms": "PAPER_FORM", "e mail": "EMAIL" });
+          if (!source) throw new ValidationError("collected through must be one of: " + Object.keys(Source).filter((k) => Source[k] && Source[k].label).map((k) => Source[k].label).join(", ") + ".");
+          const collectedOn = csvDate(v.collected_on);
+          if (!collectedOn) throw new ValidationError("collected on must be a date like 25-09-2026 or 2026-09-25.");
+          const names = String(v.kinds || "").split(/[;|]/).map((x) => x.trim()).filter(Boolean);
+          const ids = names.map((n) => { const c = cats.find((x) => norm(x.name) === norm(n)); if (!c) throw new ValidationError('unknown kind of data "' + TextGuard.clean(n).slice(0, 40) + '". Use: ' + cats.map((x) => x.name).join(", ") + "."); return c.id; });
+          const pt = pickEnum(PolicyType, v.policy, { fixed: "FIXED_DAYS", "fixed days": "FIXED_DAYS", "after event": "AFTER_EVENT", "end of semester": "END_OF_SEMESTER", semester: "END_OF_SEMESTER" });
+          if (!pt) throw new ValidationError("retention policy must be one of: " + Object.keys(PolicyType).filter((k) => PolicyType[k] && PolicyType[k].label).map((k) => PolicyType[k].label).join("; ") + ".");
+          const d = new DataCollection({ eventId: match[0].id, eventDate: match[0].date, purpose: TextGuard.clean(v.purpose), source: source.name,
+            recordCount: String(v.people || "").trim() === "" ? NaN : Number(String(v.people).trim()), storageLocation: TextGuard.clean(v.stored_at),
+            collectedOn, categoryIds: ids, policy: RetentionPolicy.of(pt, pt.needsDays ? (String(v.days || "").trim() === "" ? null : Number(String(v.days).trim())) : null) });
+          d.validateAndApplyPolicy(this.today);
+          const key = [d.eventId, d.purpose.toLowerCase(), d.collectedOn, d.source].join("|");
+          if (seen.has(key)) throw new ValidationError("is the same as line " + seen.get(key) + ".");
+          const already = this.db.get("SELECT collection_id FROM data_collection WHERE event_id = ? AND lower(purpose) = ? AND collected_on = ? AND source = ?",
+            [d.eventId, d.purpose.toLowerCase(), d.collectedOn, d.source]);
+          if (already) throw new ValidationError("is already in the register as collection #" + already.collection_id + " (importing the same file twice?).");
+          seen.set(key, r.line);
+          collections.push({ line: r.line, collection: d });
+        } catch (e) {
+          if (e instanceof ValidationError) at(e.message.charAt(0).toLowerCase() === e.message.charAt(0) ? e.message : e.message.charAt(0).toLowerCase() + e.message.slice(1));
+          else throw e;
+        }
+      }
+      return { collections, errors };
+    }
+    /** Checks, then saves every line in one transaction. Throws (saving nothing) if any line is wrong. */
+    import(text) {
+      const { collections, errors } = this.check(text);
+      if (errors.length) throw new ValidationError(errors.length + (errors.length === 1 ? " line has a problem" : " lines have problems") + ". Nothing was imported.");
+      const dao = new CollectionDao(this.db, this.user, this.today);
+      return this.db.tx(() => collections.map(({ collection }) => dao.add(collection)));
+    }
+  }
+
   global.Thavanai = {
     loadSql, TextGuard, WASM_SHA384,
     ValidationError, DatabaseError, Dates, Role, Source, PolicyType, DeletionMethod, CollectionStatus,
     DUE_SOON_DAYS, MAX_RETENTION_DAYS, MAX_DAYS_FROM_EVENT, PersonalDataGuard, PasswordHasher,
     User, Admin, Coordinator, RetentionPolicy, FixedDaysPolicy, AfterEventPolicy, EndOfSemesterPolicy,
     DataCollection, Database, UserDao, ClubDao, EventDao, CategoryDao, CollectionDao, ReportDao,
-    validateDeletion, consoleRun, SCHEMA
+    validateDeletion, consoleRun, SCHEMA, parseCsv, CsvImporter, CSV_COLUMNS
   };
 })(window);

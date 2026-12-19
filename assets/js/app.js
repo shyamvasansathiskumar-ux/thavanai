@@ -395,12 +395,69 @@
     let deb = 0; text.addEventListener("input", () => { clearTimeout(deb); deb = setTimeout(load, 200); });
     load();
     return h("div", { class: "stack" },
-      h("div", { class: "page-row" }, h("h1", { class: "page-h", text: "Data collections" }), h("a", { class: "btn primary", href: "#/add", text: "+ Add collection" })),
+      h("div", { class: "page-row" }, h("h1", { class: "page-h", text: "Data collections" }),
+        h("div", { class: "actions left" }, h("button", { class: "btn", type: "button", text: "Import from a sheet (CSV)", onclick: () => ImportCsv(load) }), h("a", { class: "btn primary", href: "#/add", text: "+ Add collection" }))),
       win("Thavanai · View collections",
         h("div", { class: "filters" }, clubSel ? field("Club", clubSel) : null, field("Status", statusSel), field("Search", text)),
         count, tableHost,
         h("p", { class: "small muted", text: "Select a row, then choose an action. Status is worked out from today's date every time. It is never stored." }),
         h("div", { class: "actions left" }, btns.update, btns.del, btns.proof, btns.remove, btns.print)));
+  }
+
+  // ---------------------------------------------------------------- import from a sheet (CSV)
+  // Reads the file in this browser only; nothing is uploaded. Every line is checked by the same rules as the
+  // Add form before anything is saved, and the import is all or nothing.
+  function ImportCsv(reload) {
+    const imp = new T.CsvImporter(db, user, today());
+    let text = null;
+    const file = h("input", { class: "in", type: "file", accept: ".csv,text/csv" });
+    const out = h("div", { class: "stack", role: "status" });
+    const go = h("button", { class: "btn primary", type: "button", text: "Import", disabled: true });
+    const tpl = h("button", { class: "btn ghost", type: "button", text: "Download a template",
+      onclick: () => {
+        const url = URL.createObjectURL(new Blob([imp.template()], { type: "text/csv" }));
+        const a = h("a", { href: url, download: "thavanai-import-template.csv" });
+        document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } });
+    function show(r) {
+      if (r.errors.length) {
+        go.disabled = true;
+        out.replaceChildren(msgBox("err", r.errors.length + (r.errors.length === 1 ? " line has a problem" : " lines have problems") + ". Fix the sheet and choose it again. Nothing has been saved."),
+          table([{ label: "Line", num: true }, { label: "Problem" }], r.errors.slice(0, 50).map((e) => h("tr", null, h("td", { class: "num mono", text: String(e.line) }), h("td", { class: "wrap", text: e.message }))), { caption: "Problems in the file" }),
+          r.errors.length > 50 ? h("p", { class: "small muted", text: "And " + (r.errors.length - 50) + " more." }) : null);
+      } else {
+        go.disabled = false; go.textContent = "Import " + r.collections.length + (r.collections.length === 1 ? " collection" : " collections");
+        out.replaceChildren(msgBox("ok", "All " + r.collections.length + " lines passed every check. Delete-by dates are worked out from each line's policy."),
+          table([{ label: "Line", num: true }, { label: "Purpose" }, { label: "People", num: true }, { label: "Delete by" }], r.collections.slice(0, 20).map(({ line, collection: d }) =>
+            h("tr", null, h("td", { class: "num mono", text: String(line) }), h("td", { class: "wrap", text: d.purpose }), h("td", { class: "num", text: String(d.recordCount) }), h("td", { class: "mono", text: D.format(d.deleteBy) + (d.deleteBy < today() ? " · overdue" : "") }))), { caption: "Lines ready to import" }),
+          r.collections.some(({ collection: d }) => d.deleteBy < today()) ? msgBox("warn", "Some of these are already past their delete-by date. They will show as overdue: delete the data, then mark them as deleted.") : null);
+      }
+    }
+    file.addEventListener("change", () => {
+      const f = file.files && file.files[0];
+      go.disabled = true; text = null;
+      if (!f) return;
+      if (f.size > 200000) { out.replaceChildren(msgBox("err", "The file is larger than 200 KB. Split it into smaller files.")); return; }
+      const rd = new FileReader();
+      rd.onload = () => {
+        text = String(rd.result);
+        try { show(imp.check(text)); } catch (e) { out.replaceChildren(msgBox("err", errorText(e))); }
+      };
+      rd.onerror = () => out.replaceChildren(msgBox("err", "The file could not be read."));
+      rd.readAsText(f);
+    });
+    go.addEventListener("click", () => {
+      if (!text) return;
+      try {
+        const ids = imp.import(text);
+        closeModal(); toast(ids.length + (ids.length === 1 ? " collection" : " collections") + " imported."); reload();
+      } catch (e) { out.replaceChildren(msgBox("err", errorText(e))); go.disabled = true; }
+    });
+    modal("Import from a sheet", [
+      h("p", { class: "lead", text: "Bring in the forms your club already keeps track of in a spreadsheet. Save it as CSV with these columns: event, purpose, source, people, stored_at, collected_on, kinds, policy, days." }),
+      h("p", { class: "small muted", text: "Only facts about the data: a sheet with names, phone numbers or emails in it is refused. The file stays in this browser. If any line is wrong, nothing is imported." }),
+      h("div", { class: "actions left" }, tpl), field("CSV file", file), out
+    ], [h("button", { class: "btn", type: "button", text: "Cancel", onclick: closeModal }), go], { wide: true });
   }
 
   // ---------------------------------------------------------------- add / update form

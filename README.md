@@ -1,5 +1,7 @@
 # Thavanai (தவணை)
 
+[![tests](https://github.com/shyamvasansathiskumar-ux/thavanai/actions/workflows/tests.yml/badge.svg)](https://github.com/shyamvasansathiskumar-ux/thavanai/actions/workflows/tests.yml)
+
 **A personal data retention register for college clubs.**
 Record what you collect. Delete it on time. Keep the proof.
 
@@ -31,6 +33,27 @@ rebuilt to run entirely in the browser, so it can be tried without installing an
 
 Demo logins (demo data only, published with the project): `admin / Admin@2026`, `coding_lead / Coding@2026`,
 `robotics_lead / Robot@2026`, `arts_lead / Arts@2026`, `nss_lead / NssUnit@2026`.
+
+## Import from a sheet
+Most clubs already keep a spreadsheet of the forms they ran. **Collections → Import from a sheet (CSV)** brings it in under
+the same rules as the Add form, and all or nothing: if any line is wrong, nothing is saved and every problem is listed with
+its line number. It also refuses what a sheet could sneak in: columns the register doesn't keep (a "phone" or "email" column
+means the sheet is a list of people, not a register), cells that start like a spreadsheet formula (`=`, `+`, `-`, `@`),
+lines already in the register (the same file imported twice), and files over 500 lines or 200 KB. The file is read in the
+browser and never uploaded. A template with the right columns can be downloaded from the same window.
+
+## Tests
+```sh
+node tools/run-checks.mjs      # the 61 loophole checks, on the same engine and database the demo uses
+node tools/csv-checks.mjs      # 19 checks for the CSV import
+python3 tools/sri.py --check   # every script and stylesheet still matches its integrity hash
+```
+GitHub runs all three on every push. After editing a script or stylesheet, `python3 tools/sri.py` re-pins it.
+
+## The law, as of December 2026
+The DPDP Rules were notified on 13 November 2025. Rule 4 (Consent Managers) started on 13 November 2026. Most duties,
+including erasure, start on 13 May 2027. MeitY proposed in January 2026 to bring them forward to 13 November 2026;
+no amendment was notified, so 13 May 2027 stands.
 
 ## Run locally
 Any static server works, for example `python3 -m http.server` in this folder, then open http://localhost:8000.

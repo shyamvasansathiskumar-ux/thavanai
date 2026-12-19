@@ -110,13 +110,14 @@ html.intro-seen .intro { display: none; }
 .t.compact td, .t.compact th { padding: 10px 12px; }
 
 /* timeline */
-.timeline { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); border-top: 2px solid var(--ink); }
+.timeline { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); border-top: 2px solid var(--ink); }
 .timeline li { display: flex; flex-direction: column; gap: 6px; padding: 22px 22px 0 0; }
 .timeline .k { color: var(--green); font-size: 14px; }
 .timeline .soon .k { color: var(--amber); }
 .timeline strong { font: 800 clamp(20px, 2.4vw, 26px) var(--display); letter-spacing: -0.02em; }
 .timeline span:not(.k) { color: var(--ink-2); }
 .countdown { margin-top: 10px; display: inline-block; align-self: flex-start; padding: 6px 12px; border-radius: 999px; background: var(--amber-l); color: var(--amber) !important; font-size: 13px; }
+@media (max-width: 1000px) and (min-width: 761px) { .timeline { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 760px) { .timeline { grid-template-columns: 1fr; } .timeline li { padding: 18px 0; border-bottom: 1px solid var(--line); } }
 
 /* steps */
