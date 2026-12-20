@@ -151,6 +151,24 @@
     options.forEach(([v, l]) => s.append(h("option", { value: v, text: l, selected: String(v) === String(value) })));
     return s;
   }
+  /** Every place a copy of the data could be, for its source: each one done or not applicable. */
+  function copiesChecklist(source) {
+    const rows = T.COPIES[source].map(([k, label], i) => {
+      const name = "cp-" + k + "-" + Math.random().toString(36).slice(2, 7);
+      const done = h("input", { type: "radio", name, value: "done" }), na = h("input", { type: "radio", name, value: "na", disabled: i === 0 });
+      return { k, el: h("div", { class: "cp-row", role: "radiogroup", "aria-label": label },
+        h("span", { class: "cp-l", text: label }),
+        h("label", { class: "cp-o" }, done, h("span", { text: "Done" })),
+        h("label", { class: "cp-o" + (i === 0 ? " off" : "") }, na, h("span", { text: i === 0 ? "Required" : "Not applicable" }))), done, na };
+    });
+    return {
+      el: h("fieldset", { class: "checks copies" }, h("legend", { text: "Every copy" }), rows.map((r) => r.el),
+        h("small", { class: "hint", text: "Deleting the main copy isn't deleting the data. The services that hold it count too (DPDP Act s.8(7)(b))." })),
+      value: () => Object.fromEntries(rows.filter((r) => r.done.checked || r.na.checked).map((r) => [r.k, r.done.checked ? "done" : "na"])),
+    };
+  }
+  const copiesText = (source, copies) => copies ? T.COPIES[source].map(([k, l]) => (copies[k] === "done" ? "✓ " : "– ") + l + (copies[k] === "na" ? " (not applicable)" : "")).join("\n") : "Not recorded (deleted before December 2026)";
+
   function pill(status) { return h("span", { class: "pill " + status.name.toLowerCase(), text: status.name === "ACTIVE" ? "Active" : status.label }); }
   function table(cols, rows, opts) {
     const t = h("table", { class: "grid" + (opts && opts.cls ? " " + opts.cls : "") },
@@ -315,6 +333,12 @@
       const people = od.reduce((a, d) => a + d.recordCount, 0);
       extra.push(h("a", { class: "alert", href: "#/overdue" }, h("strong", { text: od.length + (od.length === 1 ? " collection is" : " collections are") + " overdue" }), ", holding personal data of " + people + " people. Open the report →"));
     }
+    const wd = new T.ReportDao(db, user, today()).openWithdrawals();
+    if (wd.list.length) {
+      extra.push(h("a", { class: "alert" + (wd.late ? "" : " soft"), href: "#/collections" },
+        h("strong", { text: wd.list.length + (wd.list.length === 1 ? " consent withdrawal is" : " consent withdrawals are") + " open" }),
+        wd.late ? ", " + wd.late + " past the " + T.WITHDRAWAL_DAYS + "-day target. Oldest: " + wd.list[0].eventName + ", received " + D.format(wd.list[0].receivedOn) + ". Open collections →" : ". Open collections →"));
+    }
     const sens = new T.ReportDao(db, user, today()).sensitivePerClub();
     const sensCard = sens.length ? win("Sensitive data still held", h("p", { class: "small muted", text: "People whose phone number, photo, address, ID or payment details each club still holds (active collections only)." }),
       table([{ label: "Club" }, { label: "People", num: true }], sens.map((r) => h("tr", null, h("td", { text: r.club_name }), h("td", { class: "num", text: String(r.people) }))))) : null;
@@ -360,12 +384,13 @@
       update: h("button", { class: "btn", type: "button", text: "Update", disabled: true, onclick: () => go("edit?id=" + selected.id) }),
       del: h("button", { class: "btn danger", type: "button", text: "Mark as deleted", disabled: true, onclick: () => MarkDeleted(selected) }),
       proof: h("button", { class: "btn", type: "button", text: "View deletion proof", disabled: true, onclick: () => Proof(selected) }),
+      wd: h("button", { class: "btn", type: "button", text: "Withdrawals", disabled: true, onclick: () => Withdrawals(selected, load) }),
       remove: user.canRemoveEntries() ? h("button", { class: "btn ghost", type: "button", text: "Remove wrong entry", disabled: true, onclick: () => RemoveEntry(selected) }) : null,
       print: h("button", { class: "btn ghost", type: "button", text: "Print", onclick: () => window.print() })
     };
     function sync() {
       const s = !!selected, del = s && selected.deleted;
-      btns.update.disabled = !s || del; btns.del.disabled = !s || del; btns.proof.disabled = !s || !del;
+      btns.update.disabled = !s || del; btns.del.disabled = !s || del; btns.proof.disabled = !s || !del; btns.wd.disabled = !s;
       if (btns.remove) btns.remove.disabled = !s || del;
       btns.update.title = del ? "This collection is marked as deleted and is locked." : "";
     }
@@ -401,7 +426,7 @@
         h("div", { class: "filters" }, clubSel ? field("Club", clubSel) : null, field("Status", statusSel), field("Search", text)),
         count, tableHost,
         h("p", { class: "small muted", text: "Select a row, then choose an action. Status is worked out from today's date every time. It is never stored." }),
-        h("div", { class: "actions left" }, btns.update, btns.del, btns.proof, btns.remove, btns.print)));
+        h("div", { class: "actions left" }, btns.update, btns.del, btns.wd, btns.proof, btns.remove, btns.print)));
   }
 
   // ---------------------------------------------------------------- import from a sheet (CSV)
@@ -552,12 +577,13 @@
     const how = select(Object.values(T.DeletionMethod).map((m) => [m.name, m.label]), "FORM_RESPONSES_DELETED");
     const remarks = input({ maxlength: 200, placeholder: "e.g. Responses deleted from the form and the linked sheet" });
     const confirm = h("input", { type: "checkbox" });
+    const copies = copiesChecklist(d.source);
     const out = h("div");
     const ok = h("button", { class: "btn danger", type: "button", text: "Mark as deleted", onclick: () => {
       out.replaceChildren();
       if (!confirm.checked) { out.append(msgBox("err", "Delete the data first, then tick the confirmation box.")); return; }
       try {
-        dao.markDeleted({ collectionId: d.id, deletedOn: on.value, method: how.value, remarks: remarks.value });
+        dao.markDeleted({ collectionId: d.id, deletedOn: on.value, method: how.value, remarks: remarks.value, copies: copies.value() });
         closeModal(); toast("Deletion recorded. Collection #" + d.id + " is now locked."); render();
       } catch (e) { out.append(msgBox("err", errorText(e))); }
     } });
@@ -565,10 +591,53 @@
       h("h2", { class: "win-h", text: "Record the deletion" }),
       h("p", { class: "small", text: d.clubName + " · " + d.eventName + " · " + d.recordCount + " people · " + d.categoryNames }),
       h("p", { class: "small muted", text: "Stored at: " + d.storageLocation }),
-      field("Deleted on", on), field("How", how), field("Remarks", remarks, "Required when you choose Other."),
+      field("Deleted on", on), field("How", how), copies.el, field("Remarks", remarks, "Required when you choose Other."),
       h("label", { class: "check confirm" }, confirm, h("span", { text: "I confirm the data itself has been deleted from where it was stored." })),
       h("p", { class: "small muted", text: "After this the record is locked. It cannot be edited or removed." }), out
     ], [h("button", { class: "btn", type: "button", text: "Cancel", onclick: closeModal }), ok]);
+  }
+
+  // ---------------------------------------------------------------- consent withdrawals
+  function Withdrawals(d, reload) {
+    const dao = new T.CollectionDao(db, user, today());
+    let list;
+    try { list = dao.withdrawals(d.id); } catch (e) { toast(errorText(e), "err"); return; }
+    const out = h("div");
+    const rows = list.length ? list.map((w) => h("li", { class: "wd" + (w.late ? " late" : "") },
+      h("strong", { text: w.people + (w.people === 1 ? " person" : " people") + " · received " + D.format(w.receivedOn) }),
+      h("span", { class: "small", text: w.doneOn
+        ? (w.doneHow === "COLLECTION_DELETED" ? "Closed: the whole collection was deleted on " : "Closed: removed from every copy on ") + D.format(w.doneOn) + (w.late ? ", after the " + D.format(w.actBy) + " target" : "")
+        : "Open · act by " + D.format(w.actBy) + (w.late ? " · past the target" : "") }),
+      !w.doneOn && !d.deleted ? h("button", { class: "btn sm", type: "button", text: "Their data is removed", onclick: () => closeOne(w) }) : null))
+      : [h("li", { class: "small muted", text: "No withdrawals recorded for this collection." })];
+    function closeOne(w) {
+      const on = input({ type: "date", max: today(), min: w.receivedOn, value: today() });
+      const copies = copiesChecklist(d.source);
+      const o = h("div");
+      modal("Close withdrawal", [h("p", { class: "small", text: w.people + (w.people === 1 ? " person" : " people") + " withdrew consent on " + D.format(w.receivedOn) + ". Remove their entries from every copy, then record it." }),
+        field("Removed on", on), copies.el, o],
+        [h("button", { class: "btn", type: "button", text: "Cancel", onclick: () => Withdrawals(d, reload) }), h("button", { class: "btn primary", type: "button", text: "Record", onclick: () => {
+          o.replaceChildren();
+          try { dao.completeWithdrawal({ withdrawalId: w.id, doneOn: on.value, copies: copies.value() }); toast("Withdrawal closed."); Withdrawals(d, reload); }
+          catch (e) { o.append(msgBox("err", errorText(e))); }
+        } })]);
+    }
+    const when = input({ type: "date", max: today(), min: d.collectedOn, value: today() });
+    const people = input({ type: "number", min: 1, max: d.recordCount, step: 1, value: 1, inputmode: "numeric" });
+    const add = h("button", { class: "btn primary", type: "button", text: "Record withdrawal", onclick: () => {
+      out.replaceChildren();
+      try { dao.recordWithdrawal({ collectionId: d.id, receivedOn: when.value, people: people.value }); toast("Withdrawal recorded. Act by " + D.format(T.Dates.plusDays(when.value, T.WITHDRAWAL_DAYS)) + "."); Withdrawals(d, reload); }
+      catch (e) { out.append(msgBox("err", errorText(e))); }
+    } });
+    modal("Consent withdrawals · collection #" + d.id, [
+      h("p", { class: "small", text: d.clubName + " · " + d.eventName + " · " + d.recordCount + " people" }),
+      h("ul", { class: "wd-list" }, rows),
+      d.deleted ? h("p", { class: "small muted", text: "This collection is deleted, so there is nothing left to withdraw from." }) : h("div", { class: "form" },
+        h("p", { class: "eyebrow", text: "Someone asked to withdraw consent" }),
+        h("div", { class: "two" }, field("Received on", when), field("How many people", people, "How many, never who.")),
+        h("p", { class: "small muted", text: "The DPDP Act (s.6(6)) says \u201cwithin a reasonable time\u201d and sets no number of days. Thavanai's own target is " + T.WITHDRAWAL_DAYS + " days." }),
+        out, h("div", { class: "actions left" }, add))
+    ], [h("button", { class: "btn", type: "button", text: "Close", onclick: () => { closeModal(); if (reload) reload(); } })]);
   }
 
   function Proof(d) {
@@ -584,6 +653,7 @@
         h("dt", { text: "Deleted on" }), h("dd", { class: "mono", text: D.format(r.deletedOn) }),
         h("dt", { text: "How" }), h("dd", { text: T.DeletionMethod[r.method].label }),
         h("dt", { text: "Remarks" }), h("dd", { text: r.remarks || "None" }),
+        h("dt", { text: "Every copy" }), h("dd", { class: "pre", text: copiesText(d.source, r.copies) }),
         h("dt", { text: "Recorded by" }), h("dd", { class: "mono", text: r.deletedBy }),
         h("dt", { text: "Logged at" }), h("dd", { class: "mono", text: r.loggedAt + " UTC" })),
       h("p", { class: "small muted", text: "Four database triggers refuse any change to this record or its proof, even from the database console." })

@@ -13,7 +13,7 @@ rebuilt to run entirely in the browser, so it can be tried without installing an
 - `index.html`: the project site (problem, law, design, database, OOP, security, tests, team)
 - `app.html`: the live demo. Every screen: splash, first-run setup, login with lockout, home, clubs/events/coordinators,
   add/update/view collections, mark as deleted, deletion proof, overdue report, change password, and an admin database console
-- `tests.html`: runs the same 61 loophole checks as `SelfTest.java`, live
+- `tests.html`: runs the 76 loophole checks live: the 61 from `SelfTest.java` and 15 for withdrawals and copies
 
 ## How the demo works
 - **Database:** the same 7 tables, 5 CHECK constraints, foreign keys and 4 triggers as `sql/schema.sql`. They run on SQLite
@@ -34,6 +34,21 @@ rebuilt to run entirely in the browser, so it can be tried without installing an
 Demo logins (demo data only, published with the project): `admin / Admin@2026`, `coding_lead / Coding@2026`,
 `robotics_lead / Robot@2026`, `arts_lead / Arts@2026`, `nss_lead / NssUnit@2026`.
 
+## Every copy, and consent withdrawals
+Deleting the main copy isn't deleting the data. **Mark as deleted** now asks, for the kind of source, where else a copy
+usually is: for a Google Form, the responses, the linked Sheet, downloaded CSVs, Drive's trash (it keeps files 30 days)
+and everyone it was forwarded to. Every place must be ticked done or not applicable, and the data itself can't be "not
+applicable". The answers are saved with the proof of deletion, and the database refuses a deletion record without them,
+even from the console.
+
+When someone withdraws consent, the DPDP Act says the club must "within a reasonable time, cease and cause its Data
+Processors to cease processing" (s.6(6)) and erase the data (s.8(7)). **Collections → Withdrawal** records how many
+people withdrew and when (never who), and gives a date to act by. The Act doesn't define "reasonable time", so the
+7 days are the register's own target, and the screen says so. A withdrawal is closed by the same copies checklist, or
+by deleting the whole collection, which closes every open withdrawal in the same step. The home screen lists open
+withdrawals and the ones past their date. Withdrawals can't be edited or removed, and the database refuses to mark a
+collection deleted while one is open, unless the same step closes it.
+
 ## Import from a sheet
 Most clubs already keep a spreadsheet of the forms they ran. **Collections → Import from a sheet (CSV)** brings it in under
 the same rules as the Add form, and all or nothing: if any line is wrong, nothing is saved and every problem is listed with
@@ -44,7 +59,7 @@ browser and never uploaded. A template with the right columns can be downloaded 
 
 ## Tests
 ```sh
-node tools/run-checks.mjs      # the 61 loophole checks, on the same engine and database the demo uses
+node tools/run-checks.mjs      # the 76 loophole checks, on the same engine and database the demo uses
 node tools/csv-checks.mjs      # 19 checks for the CSV import
 python3 tools/sri.py --check   # every script and stylesheet still matches its integrity hash
 ```

@@ -1,4 +1,4 @@
-// Runs the 61 loophole checks (assets/js/selftest.js) in Node, on the same engine, schema and
+// Runs the 76 loophole checks (assets/js/selftest.js) in Node, on the same engine, schema and
 // demo data the browser uses, so GitHub can run them on every push.
 //
 //   node tools/run-checks.mjs
@@ -14,4 +14,4 @@ const { passed, failed } = await T.runSelfTest(SQL, (m) => {
   else if (m.type === "fail") console.log("  FAIL  " + m.text + (m.extra ? "\n        " + m.extra : ""));
   else if (m.type === "result") console.log("\n" + m.text);
 });
-if (passed !== 61 || failed) { console.error(`expected 61 passed, 0 failed`); process.exit(1); }
+if (passed !== 76 || failed) { console.error(`expected 76 passed, 0 failed`); process.exit(1); }

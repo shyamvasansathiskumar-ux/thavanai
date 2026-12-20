@@ -88,6 +88,45 @@
   const DeletionMethod = enumOf([["FORM_RESPONSES_DELETED", "Form responses deleted"], ["FILE_DELETED", "File or sheet deleted"], ["PAPER_SHREDDED", "Paper forms shredded"], ["OTHER", "Other"]]);
   const CollectionStatus = enumOf([["ACTIVE", "Within retention"], ["DUE_SOON", "Due in 7 days"], ["OVERDUE", "Overdue"], ["DELETED", "Deleted"]]);
   const DUE_SOON_DAYS = 7;
+
+  // ------------------------------------------------------------------ every copy, not just the main one
+  /*
+    DPDP Act s.8(7): erase the data, and (b) "cause its Data Processor to erase" what it was given. For a club, the
+    processors are the services the data sits in (Google Forms and Drive, WhatsApp, email), and the copies are
+    everywhere it was downloaded, forwarded or photographed. Each source lists the places a copy usually ends up.
+    "Not applicable" is allowed for every place except the first, which is the data itself.
+  */
+  const COPIES = Object.freeze({
+    GOOGLE_FORM: [["responses", "Responses deleted in the form (its Responses tab)"], ["sheet", "The linked Google Sheet deleted"],
+      ["downloads", "Downloaded CSV or Excel copies deleted"], ["trash", "Emptied from Google Drive's trash (it keeps files 30 days)"], ["shared", "Everyone it was shared or forwarded to asked to delete their copy"]],
+    PAPER_FORM: [["paper", "Paper forms shredded"], ["photos", "Photos or scans of the forms deleted"], ["typed", "Any typed-up copy deleted"], ["shared", "Everyone it was shared or forwarded to asked to delete their copy"]],
+    WHATSAPP: [["messages", "Messages and media deleted from the chat or group"], ["exports", "Exported chats and saved media deleted"], ["shared", "Everyone it was forwarded to asked to delete their copy"]],
+    EMAIL: [["mail", "Emails deleted from the inbox and sent folder"], ["trash", "Emptied from the mail trash or bin"], ["attachments", "Attachments saved elsewhere deleted"], ["shared", "Everyone it was forwarded to asked to delete their copy"]],
+    OTHER: [["data", "The data deleted where it was stored"], ["copies", "Every other copy deleted"], ["shared", "Everyone it was shared with asked to delete their copy"]],
+  });
+  /** Checks a copies checklist for a source: every place answered, the first one done. Returns the cleaned object. */
+  function validateCopies(source, copies) {
+    const list = COPIES[source];
+    if (!list) throw new ValidationError("Unknown source.");
+    if (!copies || typeof copies !== "object") throw new ValidationError("Tick every place a copy of the data could be.");
+    const out = {};
+    for (const [k, label] of list) {
+      const v = copies[k];
+      if (v !== "done" && v !== "na") throw new ValidationError("Answer every place a copy could be: \"" + label + "\" is not ticked.");
+      out[k] = v;
+    }
+    if (out[list[0][0]] !== "done") throw new ValidationError("\"" + list[0][1] + "\" can't be marked not applicable: it is the data itself.");
+    if (Object.keys(copies).some((k) => !(k in out))) throw new ValidationError("That checklist has a place this source doesn't have.");
+    return out;
+  }
+
+  // ------------------------------------------------------------------ consent withdrawals
+  /*
+    DPDP Act s.6(6): when someone withdraws consent, the club must "within a reasonable time, cease and cause its
+    Data Processors to cease processing". The Act doesn't say how many days. Thavanai uses the club's own target,
+    WITHDRAWAL_DAYS, and says so; it records how many people withdrew, never who.
+  */
+  const WITHDRAWAL_DAYS = 7;
   const MAX_RETENTION_DAYS = 365;
   const MAX_DAYS_FROM_EVENT = 180;
 
@@ -314,6 +353,55 @@
   }
 
   // ------------------------------------------------------------------ schema (SQLite translation of sql/schema.sql)
+  // The database's own check of a copies checklist (the same rule as validateCopies): valid JSON, only "done" or "na",
+  // exactly the places listed for the source, and the first place (the data itself) "done".
+  const COPIES_OK = (col, src) => "json_valid(" + col + ") AND json_type(" + col + ") = 'object' "
+    + "AND NOT EXISTS (SELECT 1 FROM json_each(" + col + ") WHERE value NOT IN ('done','na')) AND CASE " + src + " "
+    + Object.entries(COPIES).map(([s, list]) => "WHEN '" + s + "' THEN (SELECT count(*) FROM json_each(" + col + ")) = " + list.length
+      + " AND json_extract(" + col + ", '$." + list[0][0] + "') = 'done' AND " + list.map(([k]) => "json_extract(" + col + ", '$." + k + "') IS NOT NULL").join(" AND ")).join(" ")
+    + " ELSE 0 END";
+  // Added in December 2026. Run on a new database after SCHEMA, and on a database saved by an older version.
+  const MIGRATION = `
+CREATE TABLE IF NOT EXISTS withdrawal (
+  withdrawal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  collection_id INTEGER NOT NULL REFERENCES data_collection(collection_id) ON DELETE RESTRICT,
+  received_on   TEXT NOT NULL CHECK (received_on = date(received_on)),
+  people        INTEGER NOT NULL CHECK (people BETWEEN 1 AND 100000),
+  act_by        TEXT NOT NULL CHECK (act_by = date(act_by) AND act_by >= received_on),
+  done_on       TEXT NULL CHECK (done_on IS NULL OR (done_on = date(done_on) AND done_on >= received_on)),
+  done_how      TEXT NULL CHECK (done_how IS NULL OR done_how IN ('REMOVED_FROM_EVERY_COPY','COLLECTION_DELETED')),
+  copies        TEXT NULL CHECK (copies IS NULL OR length(copies) <= 1000),
+  recorded_by   INTEGER NOT NULL REFERENCES app_user(user_id) ON DELETE RESTRICT,
+  recorded_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT chk_done_together CHECK ((done_on IS NULL) = (done_how IS NULL)),
+  CONSTRAINT chk_copies_when_removed CHECK (done_how IS NOT 'REMOVED_FROM_EVERY_COPY' OR copies IS NOT NULL)
+);
+CREATE TRIGGER IF NOT EXISTS trg_wd_active_only BEFORE INSERT ON withdrawal
+FOR EACH ROW WHEN (SELECT status FROM data_collection WHERE collection_id = NEW.collection_id) IS NOT 'ACTIVE' OR NEW.done_on IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'A withdrawal is recorded open, against a collection that still holds the data.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_wd_people BEFORE INSERT ON withdrawal
+FOR EACH ROW WHEN NEW.people > (SELECT record_count FROM data_collection WHERE collection_id = NEW.collection_id)
+BEGIN SELECT RAISE(ABORT, 'More people withdrew than the collection holds.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_wd_close_once BEFORE UPDATE ON withdrawal
+FOR EACH ROW WHEN OLD.done_on IS NOT NULL OR NEW.withdrawal_id IS NOT OLD.withdrawal_id OR NEW.collection_id IS NOT OLD.collection_id
+  OR NEW.received_on IS NOT OLD.received_on OR NEW.people IS NOT OLD.people OR NEW.act_by IS NOT OLD.act_by
+  OR NEW.recorded_by IS NOT OLD.recorded_by OR NEW.recorded_at IS NOT OLD.recorded_at
+BEGIN SELECT RAISE(ABORT, 'A withdrawal is recorded once and closed once. It cannot be changed.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_wd_no_delete BEFORE DELETE ON withdrawal
+FOR EACH ROW BEGIN SELECT RAISE(ABORT, 'Withdrawal records cannot be removed.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_log_needs_copies BEFORE INSERT ON deletion_log
+FOR EACH ROW WHEN NEW.copies IS NULL
+BEGIN SELECT RAISE(ABORT, 'Record where every copy of the data was deleted, not only the main one.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_log_copies_complete BEFORE INSERT ON deletion_log
+FOR EACH ROW WHEN NOT (${COPIES_OK("NEW.copies", "(SELECT source FROM data_collection WHERE collection_id = NEW.collection_id)")})
+BEGIN SELECT RAISE(ABORT, 'The copies checklist must answer every place for this source, with the data itself deleted.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_wd_copies_complete BEFORE UPDATE OF done_how ON withdrawal
+FOR EACH ROW WHEN NEW.done_how = 'REMOVED_FROM_EVERY_COPY' AND NOT (${COPIES_OK("NEW.copies", "(SELECT source FROM data_collection WHERE collection_id = NEW.collection_id)")})
+BEGIN SELECT RAISE(ABORT, 'The copies checklist must answer every place for this source, with the data itself deleted.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_delete_closes_wd BEFORE UPDATE OF status ON data_collection
+FOR EACH ROW WHEN NEW.status = 'DELETED' AND EXISTS (SELECT 1 FROM withdrawal WHERE collection_id = NEW.collection_id AND done_on IS NULL)
+BEGIN SELECT RAISE(ABORT, 'Close the open withdrawals for this collection in the same step as the deletion.'); END;
+`;
   const SCHEMA = `
 PRAGMA foreign_keys = ON;
 CREATE TABLE club (
@@ -377,7 +465,8 @@ CREATE TABLE deletion_log (
   deleted_on    TEXT NOT NULL CHECK (deleted_on = date(deleted_on)),
   method        TEXT NOT NULL CHECK (method IN ('FORM_RESPONSES_DELETED','FILE_DELETED','PAPER_SHREDDED','OTHER')),
   remarks       TEXT NULL CHECK (remarks IS NULL OR length(remarks) <= 200),
-  logged_at     TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  logged_at     TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  copies        TEXT NULL CHECK (copies IS NULL OR length(copies) <= 1000)
 );
 CREATE TRIGGER trg_lock_deleted_update BEFORE UPDATE ON data_collection
 FOR EACH ROW WHEN OLD.status = 'DELETED'
@@ -401,8 +490,15 @@ INSERT INTO data_category (name, is_sensitive) VALUES
       this.db = bytes ? new SQL.Database(bytes) : new SQL.Database();
       this.db.exec("PRAGMA foreign_keys = ON;");
       if (!bytes) this.db.exec(SCHEMA);
+      else this.migrate();
+      this.db.exec(MIGRATION);
       this.listeners = [];
       this.inTx = false;
+    }
+    /** A database saved before December 2026 gets the new column; MIGRATION then adds the new table and triggers. */
+    migrate() {
+      const cols = (this.db.exec("PRAGMA table_info(deletion_log)")[0] || { values: [] }).values.map((r) => r[1]);
+      if (cols.length && !cols.includes("copies")) this.db.exec("ALTER TABLE deletion_log ADD COLUMN copies TEXT NULL CHECK (copies IS NULL OR length(copies) <= 1000)");
     }
     onChange(fn) { this.listeners.push(fn); }
     changed() { if (!this.inTx) this.listeners.forEach((f) => { try { f(); } catch (e) { /* ignore */ } }); }
@@ -625,6 +721,12 @@ INSERT INTO data_category (name, is_sensitive) VALUES
     return d;
   }
 
+  const mapWithdrawal = (today) => (r) => ({
+    id: r.withdrawal_id, collectionId: r.collection_id, receivedOn: r.received_on, people: r.people, actBy: r.act_by,
+    doneOn: r.done_on, doneHow: r.done_how, copies: r.copies ? JSON.parse(r.copies) : null, recordedBy: r.username,
+    late: r.done_on ? r.done_on > r.act_by : today > r.act_by,
+  });
+
   class CollectionDao {
     constructor(db, user, today) { this.db = db; this.user = user; this.today = today || Dates.today(); }
     loadEvent(eventId) {
@@ -675,7 +777,42 @@ INSERT INTO data_category (name, is_sensitive) VALUES
     findDeletion(id) {
       if (!this.findById(id)) throw new ValidationError("This record does not exist or is not in your club.");
       const r = this.db.get("SELECT l.*, u.username FROM deletion_log l JOIN app_user u ON u.user_id = l.deleted_by WHERE l.collection_id = ?", [Number(id)]);
-      return r ? { collectionId: r.collection_id, deletedOn: r.deleted_on, method: r.method, remarks: r.remarks, deletedBy: r.username, loggedAt: r.logged_at } : null;
+      return r ? { collectionId: r.collection_id, deletedOn: r.deleted_on, method: r.method, remarks: r.remarks, deletedBy: r.username, loggedAt: r.logged_at,
+        copies: r.copies ? JSON.parse(r.copies) : null } : null;
+    }
+    // ----- consent withdrawals
+    withdrawals(id) {
+      if (!this.findById(id)) throw new ValidationError("This record does not exist or is not in your club.");
+      return this.db.all("SELECT w.*, u.username FROM withdrawal w JOIN app_user u ON u.user_id = w.recorded_by WHERE w.collection_id = ? ORDER BY w.withdrawal_id", [Number(id)]).map(mapWithdrawal(this.today));
+    }
+    /** How many people withdrew consent, and when the club heard. Never who: Thavanai keeps no names. */
+    recordWithdrawal(w) {
+      const d = this.requireEditable(w.collectionId);
+      const people = Number(w.people);
+      if (!Number.isInteger(people) || people < 1) throw new ValidationError("Enter how many people withdrew consent (1 or more).");
+      if (people > d.recordCount) throw new ValidationError("This collection holds " + d.recordCount + " people; " + people + " can't have withdrawn.");
+      if (!w.receivedOn || !Dates.valid(w.receivedOn)) throw new ValidationError("Choose the date the withdrawal was received.");
+      if (w.receivedOn > this.today) throw new ValidationError("Received on cannot be a future date.");
+      if (w.receivedOn < d.collectedOn) throw new ValidationError("Received on cannot be before the data was collected.");
+      const actBy = Dates.plusDays(w.receivedOn, WITHDRAWAL_DAYS);
+      try {
+        return this.db.run("INSERT INTO withdrawal (collection_id, received_on, people, act_by, recorded_by) VALUES (?,?,?,?,?)", [d.id, w.receivedOn, people, actBy, this.user.id]).id;
+      } catch (e) { throw explain(e, null, null); }
+    }
+    /** Their data has been removed from every copy, and the services holding it. The collection stays for everyone else. */
+    completeWithdrawal(w) {
+      const row = this.db.get("SELECT * FROM withdrawal WHERE withdrawal_id = ?", [Number(w.withdrawalId)]);
+      if (!row) throw new ValidationError("No such withdrawal.");
+      const d = this.requireEditable(row.collection_id);
+      if (row.done_on) throw new ValidationError("This withdrawal is already closed.");
+      if (!w.doneOn || !Dates.valid(w.doneOn)) throw new ValidationError("Choose the date their data was removed.");
+      if (w.doneOn > this.today) throw new ValidationError("Removed on cannot be a future date.");
+      if (w.doneOn < row.received_on) throw new ValidationError("Removed on cannot be before the withdrawal was received.");
+      const copies = validateCopies(d.source, w.copies);
+      try {
+        const r = this.db.run("UPDATE withdrawal SET done_on = ?, done_how = 'REMOVED_FROM_EVERY_COPY', copies = ? WHERE withdrawal_id = ? AND done_on IS NULL", [w.doneOn, JSON.stringify(copies), row.withdrawal_id]);
+        if (r.changes !== 1) throw new ValidationError("This withdrawal is already closed.");
+      } catch (e) { throw explain(e, null, null); }
     }
     requireEditable(id) {
       const d = this.findById(id);
@@ -703,11 +840,14 @@ INSERT INTO data_category (name, is_sensitive) VALUES
     markDeleted(record) {
       const d = this.requireEditable(record.collectionId);
       validateDeletion(record, d.collectedOn, this.today);
+      const copies = validateCopies(d.source, record.copies);
       try {
         this.db.tx(() => {
           const s = this.db.get("SELECT status FROM data_collection WHERE collection_id = ?", [d.id]);
           if (!s || s.status !== "ACTIVE") throw new ValidationError("This collection is already marked as deleted.");
-          this.db.run("INSERT INTO deletion_log (collection_id, deleted_by, deleted_on, method, remarks) VALUES (?,?,?,?,?)", [d.id, this.user.id, record.deletedOn, record.method, record.remarks == null ? null : record.remarks]);
+          this.db.run("INSERT INTO deletion_log (collection_id, deleted_by, deleted_on, method, remarks, copies) VALUES (?,?,?,?,?,?)", [d.id, this.user.id, record.deletedOn, record.method, record.remarks == null ? null : record.remarks, JSON.stringify(copies)]);
+          // deleting the whole collection answers every open withdrawal on it (s.8(7)(a))
+          this.db.run("UPDATE withdrawal SET done_on = max(?, received_on), done_how = 'COLLECTION_DELETED' WHERE collection_id = ? AND done_on IS NULL", [record.deletedOn, d.id]);
           const r = this.db.run("UPDATE data_collection SET status = 'DELETED', updated_at = CURRENT_TIMESTAMP WHERE collection_id = ? AND status = 'ACTIVE'", [d.id]);
           if (r.changes !== 1) throw new ValidationError("This collection is already marked as deleted.");
         });
@@ -739,6 +879,15 @@ INSERT INTO data_category (name, is_sensitive) VALUES
         own == null ? [soon, today, soon, today] : [soon, today, soon, today, own]);
       return { ACTIVE: Number(r.active_ok), DUE_SOON: Number(r.due_soon), OVERDUE: Number(r.overdue), DELETED: Number(r.deleted) };
     }
+    /** Open consent withdrawals, oldest first, and how many are past the club's target. */
+    openWithdrawals() {
+      const own = this.user.clubId;
+      const rows = this.db.all("SELECT w.*, u.username, e.event_name, c.club_name FROM withdrawal w JOIN data_collection d ON d.collection_id = w.collection_id "
+        + "JOIN event e ON e.event_id = d.event_id JOIN club c ON c.club_id = e.club_id JOIN app_user u ON u.user_id = w.recorded_by "
+        + "WHERE w.done_on IS NULL " + (own == null ? "" : "AND e.club_id = ? ") + "ORDER BY w.act_by, w.withdrawal_id", own == null ? [] : [own]);
+      const list = rows.map((r) => Object.assign(mapWithdrawal(this.today)(r), { eventName: r.event_name, clubName: r.club_name }));
+      return { list, late: list.filter((w) => w.late).length };
+    }
     sensitivePerClub() {
       const own = this.user.clubId;
       return this.db.all("SELECT c.club_name, SUM(d.record_count) AS people FROM data_collection d JOIN event e ON e.event_id = d.event_id JOIN club c ON c.club_id = e.club_id "
@@ -750,7 +899,7 @@ INSERT INTO data_category (name, is_sensitive) VALUES
   // ------------------------------------------------------------------ the database console (as thavanai_app: no DROP, ALTER, CREATE or PRAGMA)
   const ALLOWED = /^\s*(select|insert|update|delete|with)\b/i;
   const SECRET_COLS = /\b(password_hash|salt)\b/i;
-  const TABLE_NAMES = /\b(club|app_user|event|data_category|data_collection|collection_category|deletion_log)\b/gi;
+  const TABLE_NAMES = /\b(club|app_user|event|data_category|data_collection|collection_category|deletion_log|withdrawal)\b/gi;
   const FORBIDDEN = /\b(pragma|attach|detach|drop|alter|create|vacuum|reindex|analyze|load_extension|sqlite_master|sqlite_schema|sqlite_sequence)\b/i;
   function consoleRun(db, sql) {
     const s = String(sql || "").trim().replace(/;\s*$/, "");
@@ -955,7 +1104,7 @@ INSERT INTO data_category (name, is_sensitive) VALUES
   global.Thavanai = {
     loadSql, TextGuard, WASM_SHA384,
     ValidationError, DatabaseError, Dates, Role, Source, PolicyType, DeletionMethod, CollectionStatus,
-    DUE_SOON_DAYS, MAX_RETENTION_DAYS, MAX_DAYS_FROM_EVENT, PersonalDataGuard, PasswordHasher,
+    DUE_SOON_DAYS, WITHDRAWAL_DAYS, COPIES, validateCopies, MIGRATION, MAX_RETENTION_DAYS, MAX_DAYS_FROM_EVENT, PersonalDataGuard, PasswordHasher,
     User, Admin, Coordinator, RetentionPolicy, FixedDaysPolicy, AfterEventPolicy, EndOfSemesterPolicy,
     DataCollection, Database, UserDao, ClubDao, EventDao, CategoryDao, CollectionDao, ReportDao,
     validateDeletion, consoleRun, SCHEMA, parseCsv, CsvImporter, CSV_COLUMNS

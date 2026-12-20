@@ -1,5 +1,6 @@
 /*
- * The 61 loophole checks from test/thavanai/test/SelfTest.java, run against a fresh database
+ * The 61 loophole checks from test/thavanai/test/SelfTest.java, and 15 added in December 2026 for consent
+ * withdrawals and the copies checklist, run against a fresh database
  * filled with the demo data. Each check either does something that must succeed,
  * or tries something that the application or the database must refuse.
  */
@@ -114,10 +115,11 @@
 
     section("Proof of deletion");
     const target = codingDao.search(null, "OVERDUE", null)[0].id;
+    const allDone = (id) => Object.fromEntries(T.COPIES[codingDao.findById(id).source].map(([k]) => [k, "done"]));
     await check("deletion date before collection is rejected", () => expectRule(() => codingDao.markDeleted({ collectionId: target, deletedOn: "2026-01-01", method: "FILE_DELETED", remarks: null })));
     await check("method Other without remarks is rejected", () => expectRule(() => codingDao.markDeleted({ collectionId: target, deletedOn: today, method: "OTHER", remarks: "" })));
     await check("mark as deleted works", () => {
-      codingDao.markDeleted({ collectionId: target, deletedOn: today, method: "FORM_RESPONSES_DELETED", remarks: "test" });
+      codingDao.markDeleted({ collectionId: target, deletedOn: today, method: "FORM_RESPONSES_DELETED", remarks: "test", copies: allDone(target) });
       truth(codingDao.findById(target).deleted);
       truth(!!codingDao.findDeletion(target));
     });
@@ -128,6 +130,65 @@
     await check("trigger blocks direct SQL DELETE of a deleted record", () => expectSqlBlock("DELETE FROM data_collection WHERE collection_id = " + target));
     await check("trigger blocks editing the deletion log", () => expectSqlBlock("UPDATE deletion_log SET deleted_on = '2026-01-01' WHERE collection_id = " + target));
     await check("trigger blocks removing the deletion log", () => expectSqlBlock("DELETE FROM deletion_log WHERE collection_id = " + target));
+
+    section("Every copy, and consent withdrawals (DPDP s.6(6), s.8(7))");
+    const open1 = codingDao.search(null, "ACTIVE", null).concat(codingDao.search(null, "DUE_SOON", null), codingDao.search(null, "OVERDUE", null)).find((x) => !x.deleted);
+    const first = T.COPIES[open1.source][0][0];
+    await check("a deletion without the copies checklist is refused", () => expectRule(() => codingDao.markDeleted({ collectionId: open1.id, deletedOn: today, method: "FILE_DELETED", remarks: null })));
+    await check("a checklist with a place left unanswered is refused", () => expectRule(() => {
+      const c = allDone(open1.id); delete c[T.COPIES[open1.source][1][0]];
+      codingDao.markDeleted({ collectionId: open1.id, deletedOn: today, method: "FILE_DELETED", remarks: null, copies: c });
+    }));
+    await check("the data itself can't be marked 'not applicable'", () => expectRule(() => {
+      const c = allDone(open1.id); c[first] = "na";
+      codingDao.markDeleted({ collectionId: open1.id, deletedOn: today, method: "FILE_DELETED", remarks: null, copies: c });
+    }));
+    await check("the database refuses a deletion log row without copies, even from SQL", () =>
+      expectSqlBlock("INSERT INTO deletion_log (collection_id, deleted_by, deleted_on, method) VALUES (" + open1.id + ", 1, '" + today + "', 'FILE_DELETED')"));
+    await check("the database refuses a checklist with a made-up answer or a missing place", () => {
+      expectSqlBlock("INSERT INTO deletion_log (collection_id, deleted_by, deleted_on, method, copies) VALUES (" + open1.id + ", 1, '" + today + "', 'FILE_DELETED', '{\"" + first + "\":\"maybe\"}')");
+      expectSqlBlock("INSERT INTO deletion_log (collection_id, deleted_by, deleted_on, method, copies) VALUES (" + open1.id + ", 1, '" + today + "', 'FILE_DELETED', '{\"" + first + "\":\"done\"}')");
+    });
+    let wid;
+    await check("a withdrawal records how many, when, and a date to act by", () => {
+      wid = codingDao.recordWithdrawal({ collectionId: open1.id, receivedOn: today, people: 1 });
+      const w = codingDao.withdrawals(open1.id).find((x) => x.id === wid);
+      equal(w.actBy, T.Dates.plusDays(today, T.WITHDRAWAL_DAYS)); truth(!w.doneOn && !w.late);
+    });
+    await check("more people than the collection holds can't withdraw", () => expectRule(() => codingDao.recordWithdrawal({ collectionId: open1.id, receivedOn: today, people: open1.recordCount + 1 })));
+    await check("another club's coordinator can't record a withdrawal", () => expectRule(() => new T.CollectionDao(db, robotics, today).recordWithdrawal({ collectionId: open1.id, receivedOn: today, people: 1 })));
+    await check("closing a withdrawal needs every copy answered", () => expectRule(() => codingDao.completeWithdrawal({ withdrawalId: wid, doneOn: today, copies: { [first]: "done" } })));
+    await check("an open withdrawal can't be changed or removed in SQL", () => {
+      expectSqlBlock("UPDATE withdrawal SET act_by = '2099-01-01' WHERE withdrawal_id = " + wid);
+      expectSqlBlock("DELETE FROM withdrawal WHERE withdrawal_id = " + wid);
+      expectSqlBlock("UPDATE withdrawal SET done_on = '" + today + "', done_how = 'REMOVED_FROM_EVERY_COPY', copies = '{}' WHERE withdrawal_id = " + wid);
+    });
+    await check("the collection can't be marked deleted in SQL while a withdrawal is open", () => expectSqlBlock("UPDATE data_collection SET status = 'DELETED' WHERE collection_id = " + open1.id));
+    await check("closing it with every copy answered works, once", () => {
+      codingDao.completeWithdrawal({ withdrawalId: wid, doneOn: today, copies: allDone(open1.id) });
+      equal(codingDao.withdrawals(open1.id).find((x) => x.id === wid).doneHow, "REMOVED_FROM_EVERY_COPY");
+      expectSqlBlock("UPDATE withdrawal SET done_on = NULL, done_how = NULL, copies = NULL WHERE withdrawal_id = " + wid);
+    });
+    await check("deleting the collection closes its open withdrawals in the same step", () => {
+      const w2 = codingDao.recordWithdrawal({ collectionId: open1.id, receivedOn: today, people: 2 });
+      codingDao.markDeleted({ collectionId: open1.id, deletedOn: today, method: "FILE_DELETED", remarks: null, copies: allDone(open1.id) });
+      equal(codingDao.withdrawals(open1.id).find((x) => x.id === w2).doneHow, "COLLECTION_DELETED");
+      expectRule(() => codingDao.recordWithdrawal({ collectionId: open1.id, receivedOn: today, people: 1 }));
+    });
+    await check("the open-withdrawals report shows the demo's late one, and only the coordinator's own club", () => {
+      const all = new T.ReportDao(db, admin, today).openWithdrawals(), own = new T.ReportDao(db, robotics, today).openWithdrawals();
+      truth(all.list.length >= 1 && all.late >= 1); truth(own.list.every((w) => w.clubName === "Robotics Club"));
+    });
+    await check("an older saved database gets the new rules on load", () => {
+      const v1 = T.SCHEMA.replace(/,\s*copies\s+TEXT NULL[^\n]*\n\);/, "\n);");
+      truth(v1 !== T.SCHEMA);
+      const old = new SQL.Database(); old.exec(v1);
+      truth(!(old.exec("PRAGMA table_info(deletion_log)")[0].values.map((r) => r[1])).includes("copies"));
+      const up = new T.Database(SQL, old.export()); old.close();
+      truth((up.db.exec("PRAGMA table_info(deletion_log)")[0].values.map((r) => r[1])).includes("copies"));
+      truth(up.db.exec("SELECT name FROM sqlite_master WHERE name = 'trg_log_needs_copies'").length === 1);
+      new T.Database(SQL, up.export()); up.close();
+    });
 
     section("Database constraints");
     await check("CHECK blocks zero people inserted directly", () => expectSqlBlock("INSERT INTO data_collection (event_id, purpose, source, record_count, storage_location, collected_on, policy_type, policy_days, delete_by, created_by) VALUES (" + codingEvent + ", 'x', 'OTHER', 0, 'x', '2026-10-01', 'FIXED_DAYS', 10, '2026-10-11', 1)"));
