@@ -13,7 +13,21 @@ rebuilt to run entirely in the browser, so it can be tried without installing an
 - `index.html`: the project site (problem, law, design, database, OOP, security, tests, team)
 - `app.html`: the live demo. Every screen: splash, first-run setup, login with lockout, home, clubs/events/coordinators,
   add/update/view collections, mark as deleted, deletion proof, overdue report, change password, and an admin database console
-- `tests.html`: runs the 76 loophole checks live: the 61 from `SelfTest.java` and 15 for withdrawals and copies
+- `tests.html`: runs the 92 loophole checks live: the 61 from `SelfTest.java`, 15 for withdrawals and copies, and 16 for lost or leaked data
+
+## Lost or leaked data
+
+**Collections → Lost or leaked** records a personal data breach: what happened (a lost phone, a link open to anyone, a sheet sent to the wrong group, a broken-into account, lost paper forms), how many people were affected (never who), and when the club became aware. From that moment the register follows the DPDP Rules 2025, Rule 7:
+
+| Step | What the register asks for | Rule |
+| --- | --- | --- |
+| Contain it | When, and how (no names or numbers) | (good practice) |
+| Tell each affected person | All five things: what happened, what it may mean for them, what the club is doing, what they can do, who to ask | Rule 7(1)(a)–(e) |
+| Tell the Data Protection Board | Without delay: what, how much, when, where, likely impact | Rule 7(2)(a) |
+| Detailed report to the Board | Within 72 hours of becoming aware (or the longer time the Board allows in writing): all six things in 7(2)(b)(i)–(vi) | Rule 7(2)(b) |
+| Close | Only when the steps above are done | |
+
+Rule 7 applies from 13 May 2027 (18 months after the Rules were published on 13 November 2025). For a breach the club became aware of before then, the register still requires containment and telling the people, and marks the Board steps "recommended"; from 13 May 2027 it won't close a breach without both Board intimations. The home screen lists open breaches and any past the Board's 72 hours. Every step is recorded once, at a time between awareness and now, and the database refuses the rest even from the console: a breach born with its steps done, a deadline other than awareness + 72 hours, an incomplete checklist, a detailed report before the first intimation, an extension that isn't later than the deadline, any change to a recorded step, any change at all once closed, deleting a breach, or removing a collection that has one. This is a record-keeping aid, not legal advice.
 
 ## How the demo works
 - **Database:** the same 7 tables, 5 CHECK constraints, foreign keys and 4 triggers as `sql/schema.sql`. They run on SQLite
@@ -59,7 +73,7 @@ browser and never uploaded. A template with the right columns can be downloaded 
 
 ## Tests
 ```sh
-node tools/run-checks.mjs      # the 76 loophole checks, on the same engine and database the demo uses
+node tools/run-checks.mjs      # the 92 loophole checks, on the same engine and database the demo uses
 node tools/csv-checks.mjs      # 19 checks for the CSV import
 python3 tools/sri.py --check   # every script and stylesheet still matches its integrity hash
 ```

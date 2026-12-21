@@ -270,4 +270,8 @@ textarea.sql { font: 13.5px/1.5 var(--mono); background: #111813; color: #dfe9e1
 .wd { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
 .wd.late { border-color: color-mix(in srgb, var(--red) 40%, transparent); }
 .wd .btn { justify-self: start; margin-top: 6px; }
+.wd .steps { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 2px; color: var(--muted, inherit); }
+.wd .steps li.done { color: inherit; }
+.wd .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.wd .small.err { color: var(--red); margin: 4px 0 0; }
 .facts dd.pre { white-space: pre-line; }

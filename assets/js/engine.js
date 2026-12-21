@@ -130,6 +130,66 @@
   const MAX_RETENTION_DAYS = 365;
   const MAX_DAYS_FROM_EVENT = 180;
 
+  // ------------------------------------------------------------------ lost or leaked: personal data breaches
+  /*
+    DPDP Act s.8(6) and DPDP Rules 2025, Rule 7. On becoming aware of a breach, the club must tell each affected
+    person without delay, with the five things in Rule 7(1)(a)-(e); tell the Data Protection Board without delay
+    (Rule 7(2)(a)); and send the Board a detailed report within 72 hours of becoming aware (Rule 7(2)(b)(i)-(vi)),
+    or within a longer period the Board allows on a written request. Rule 7 applies from 13 May 2027 (18 months
+    after the Rules were published on 13 November 2025). Before then the register still asks for the steps to the
+    affected people and for containment, and marks the Board steps "recommended". Never who: only how many.
+  */
+  const RULE7_FROM = "2027-05-13";
+  const BOARD_HOURS = 72;
+  const BreachKind = enumOf([
+    ["DEVICE_LOST", "A phone, laptop or drive holding it was lost or stolen"],
+    ["SHARED_PUBLICLY", "A link or file was open to anyone"],
+    ["SENT_TO_WRONG_PEOPLE", "It was sent or forwarded to the wrong people"],
+    ["ACCOUNT_BROKEN_INTO", "An account holding it was broken into"],
+    ["PAPER_LOST", "Paper forms were lost"],
+    ["OTHER", "Something else"],
+  ]);
+  const TELL_PEOPLE = Object.freeze([
+    ["what", "What happened: its nature, how much, and when (Rule 7(1)(a))"],
+    ["consequences", "What it may mean for them (7(1)(b))"],
+    ["measures", "What the club has done and is doing to limit the harm (7(1)(c))"],
+    ["safety", "What they can do to protect themselves (7(1)(d))"],
+    ["contact", "Who in the club will answer their questions (7(1)(e))"],
+  ]);
+  const BOARD_REPORT = Object.freeze([
+    ["details", "An updated, detailed description of the breach (7(2)(b)(i))"],
+    ["facts", "The events, circumstances and reasons that led to it (ii)"],
+    ["mitigation", "Measures taken or proposed to limit the harm (iii)"],
+    ["who", "Any findings about who caused it (iv)"],
+    ["prevent", "What was changed so it doesn't happen again (v)"],
+    ["people", "A report on telling the affected people (vi)"],
+  ]);
+  const DT = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
+  const Times = {
+    now() { const d = new Date(); return Dates.today() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); },
+    /** "2026-12-21T10:05" (a datetime-local input) or "2026-12-21 10:05" -> "2026-12-21 10:05", or null. */
+    parse(s) {
+      const v = String(s || "").trim().replace("T", " ").slice(0, 16);
+      if (!DT.test(v) || !Dates.valid(v.slice(0, 10))) return null;
+      const [h, m] = v.slice(11).split(":").map(Number);
+      return h < 24 && m < 60 ? v : null;
+    },
+    plusHours(dt, n) { const ms = Dates.toUTC(dt.slice(0, 10)) + (Number(dt.slice(11, 13)) * 60 + Number(dt.slice(14, 16))) * 60000 + n * 3600000;
+      const t = new Date(ms); return Dates.fromUTC(ms) + " " + String(t.getUTCHours()).padStart(2, "0") + ":" + String(t.getUTCMinutes()).padStart(2, "0"); },
+    format(dt) { return dt ? Dates.format(dt.slice(0, 10)) + " " + dt.slice(11) : ""; },
+  };
+  /** A checklist where every item must be ticked done. Returns the cleaned object. */
+  function validateAllDone(list, items, what) {
+    if (!items || typeof items !== "object") throw new ValidationError("Tick every item " + what + ".");
+    const out = {};
+    for (const [k, label] of list) {
+      if (items[k] !== "done") throw new ValidationError("Every item " + what + " is required: \"" + label + "\" is not ticked.");
+      out[k] = "done";
+    }
+    if (Object.keys(items).some((k) => !(k in out))) throw new ValidationError("That checklist has an item that isn't in the rule.");
+    return out;
+  }
+
   // ------------------------------------------------------------------ personal data guard
   /*
    * Refuses free text that looks like personal data. Same four patterns as the Java PersonalDataGuard,
@@ -360,6 +420,9 @@
     + Object.entries(COPIES).map(([s, list]) => "WHEN '" + s + "' THEN (SELECT count(*) FROM json_each(" + col + ")) = " + list.length
       + " AND json_extract(" + col + ", '$." + list[0][0] + "') = 'done' AND " + list.map(([k]) => "json_extract(" + col + ", '$." + k + "') IS NOT NULL").join(" AND ")).join(" ")
     + " ELSE 0 END";
+  const ALL_DONE = (col, list) => "json_valid(" + col + ") AND json_type(" + col + ") = 'object' AND (SELECT count(*) FROM json_each(" + col + ")) = " + list.length
+    + " AND " + list.map(([k]) => "json_extract(" + col + ", '$." + k + "') = 'done'").join(" AND ");
+  const DT_OK = (col) => "(" + col + " IS NULL OR (" + col + " = strftime('%Y-%m-%d %H:%M', " + col + ") AND " + col + " >= aware_at))";
   // Added in December 2026. Run on a new database after SCHEMA, and on a database saved by an older version.
   const MIGRATION = `
 CREATE TABLE IF NOT EXISTS withdrawal (
@@ -401,6 +464,68 @@ BEGIN SELECT RAISE(ABORT, 'The copies checklist must answer every place for this
 CREATE TRIGGER IF NOT EXISTS trg_delete_closes_wd BEFORE UPDATE OF status ON data_collection
 FOR EACH ROW WHEN NEW.status = 'DELETED' AND EXISTS (SELECT 1 FROM withdrawal WHERE collection_id = NEW.collection_id AND done_on IS NULL)
 BEGIN SELECT RAISE(ABORT, 'Close the open withdrawals for this collection in the same step as the deletion.'); END;
+CREATE TABLE IF NOT EXISTS breach (
+  breach_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  collection_id   INTEGER NOT NULL REFERENCES data_collection(collection_id) ON DELETE RESTRICT,
+  kind            TEXT NOT NULL CHECK (kind IN (${Object.keys(BreachKind).map((k) => "'" + k + "'").join(",")})),
+  what            TEXT NOT NULL CHECK (length(what) BETWEEN 10 AND 300),
+  people          INTEGER NOT NULL CHECK (people BETWEEN 1 AND 100000),
+  aware_at        TEXT NOT NULL CHECK (aware_at = strftime('%Y-%m-%d %H:%M', aware_at)),
+  board_due       TEXT NOT NULL,
+  contained_at    TEXT NULL, contained_how TEXT NULL CHECK (contained_how IS NULL OR length(contained_how) BETWEEN 10 AND 200),
+  people_told_at  TEXT NULL, people_told TEXT NULL,
+  board_told_at   TEXT NULL,
+  board_report_at TEXT NULL, board_report TEXT NULL,
+  extended_to     TEXT NULL, extension_ref TEXT NULL CHECK (extension_ref IS NULL OR length(extension_ref) BETWEEN 3 AND 80),
+  closed_at       TEXT NULL,
+  recorded_by     INTEGER NOT NULL REFERENCES app_user(user_id) ON DELETE RESTRICT,
+  recorded_at     TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT chk_board_due CHECK (board_due = strftime('%Y-%m-%d %H:%M', aware_at, '+${BOARD_HOURS} hours')),
+  CONSTRAINT chk_step_times CHECK (${["contained_at", "people_told_at", "board_told_at", "board_report_at", "closed_at"].map(DT_OK).join(" AND ")}),
+  CONSTRAINT chk_contained CHECK ((contained_at IS NULL) = (contained_how IS NULL)),
+  CONSTRAINT chk_told CHECK ((people_told_at IS NULL) = (people_told IS NULL)),
+  CONSTRAINT chk_report CHECK ((board_report_at IS NULL) = (board_report IS NULL)),
+  CONSTRAINT chk_extension CHECK ((extended_to IS NULL) = (extension_ref IS NULL)
+    AND (extended_to IS NULL OR (extended_to = strftime('%Y-%m-%d %H:%M', extended_to) AND extended_to > board_due)))
+);
+CREATE TRIGGER IF NOT EXISTS trg_br_open BEFORE INSERT ON breach
+FOR EACH ROW WHEN NEW.contained_at IS NOT NULL OR NEW.people_told_at IS NOT NULL OR NEW.board_told_at IS NOT NULL
+  OR NEW.board_report_at IS NOT NULL OR NEW.extended_to IS NOT NULL OR NEW.closed_at IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'A breach is recorded first, then each step as it happens.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_br_people BEFORE INSERT ON breach
+FOR EACH ROW WHEN NEW.people > (SELECT record_count FROM data_collection WHERE collection_id = NEW.collection_id)
+BEGIN SELECT RAISE(ABORT, 'More people were affected than the collection holds.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_br_after_collected BEFORE INSERT ON breach
+FOR EACH ROW WHEN substr(NEW.aware_at, 1, 10) < (SELECT collected_on FROM data_collection WHERE collection_id = NEW.collection_id)
+BEGIN SELECT RAISE(ABORT, 'A breach cannot be noticed before the data was collected.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_br_once BEFORE UPDATE ON breach
+FOR EACH ROW WHEN OLD.closed_at IS NOT NULL OR NEW.breach_id IS NOT OLD.breach_id OR NEW.collection_id IS NOT OLD.collection_id
+  OR NEW.kind IS NOT OLD.kind OR NEW.what IS NOT OLD.what OR NEW.people IS NOT OLD.people OR NEW.aware_at IS NOT OLD.aware_at
+  OR NEW.board_due IS NOT OLD.board_due OR NEW.recorded_by IS NOT OLD.recorded_by OR NEW.recorded_at IS NOT OLD.recorded_at
+  OR (OLD.contained_at IS NOT NULL AND (NEW.contained_at IS NOT OLD.contained_at OR NEW.contained_how IS NOT OLD.contained_how))
+  OR (OLD.people_told_at IS NOT NULL AND (NEW.people_told_at IS NOT OLD.people_told_at OR NEW.people_told IS NOT OLD.people_told))
+  OR (OLD.board_told_at IS NOT NULL AND NEW.board_told_at IS NOT OLD.board_told_at)
+  OR (OLD.board_report_at IS NOT NULL AND (NEW.board_report_at IS NOT OLD.board_report_at OR NEW.board_report IS NOT OLD.board_report))
+  OR (OLD.extended_to IS NOT NULL AND (NEW.extended_to IS NOT OLD.extended_to OR NEW.extension_ref IS NOT OLD.extension_ref))
+BEGIN SELECT RAISE(ABORT, 'Each step of a breach is recorded once and never changed. A closed breach is final.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_br_told_complete BEFORE UPDATE OF people_told ON breach
+FOR EACH ROW WHEN NEW.people_told IS NOT NULL AND NOT (${ALL_DONE("NEW.people_told", TELL_PEOPLE)})
+BEGIN SELECT RAISE(ABORT, 'Telling the affected people must cover all five things in Rule 7(1).'); END;
+CREATE TRIGGER IF NOT EXISTS trg_br_report_complete BEFORE UPDATE OF board_report ON breach
+FOR EACH ROW WHEN NEW.board_report IS NOT NULL AND NOT (${ALL_DONE("NEW.board_report", BOARD_REPORT)})
+BEGIN SELECT RAISE(ABORT, 'The detailed report to the Board must cover all six things in Rule 7(2)(b).'); END;
+CREATE TRIGGER IF NOT EXISTS trg_br_report_after_told BEFORE UPDATE OF board_report_at ON breach
+FOR EACH ROW WHEN NEW.board_report_at IS NOT NULL AND (NEW.board_told_at IS NULL OR NEW.board_report_at < NEW.board_told_at)
+BEGIN SELECT RAISE(ABORT, 'The Board is told first (Rule 7(2)(a)); the detailed report comes after.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_br_close BEFORE UPDATE OF closed_at ON breach
+FOR EACH ROW WHEN NEW.closed_at IS NOT NULL AND (NEW.contained_at IS NULL OR NEW.people_told_at IS NULL
+  OR (substr(NEW.aware_at, 1, 10) >= '${RULE7_FROM}' AND (NEW.board_told_at IS NULL OR NEW.board_report_at IS NULL)))
+BEGIN SELECT RAISE(ABORT, 'A breach closes only when it is contained, the people are told, and (from 13 May 2027) the Board has both intimations.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_br_no_delete BEFORE DELETE ON breach
+FOR EACH ROW BEGIN SELECT RAISE(ABORT, 'Breach records cannot be removed.'); END;
+CREATE TRIGGER IF NOT EXISTS trg_br_keep_collection BEFORE DELETE ON data_collection
+FOR EACH ROW WHEN EXISTS (SELECT 1 FROM breach WHERE collection_id = OLD.collection_id)
+BEGIN SELECT RAISE(ABORT, 'A collection with a breach on record cannot be removed.'); END;
 `;
   const SCHEMA = `
 PRAGMA foreign_keys = ON;
@@ -864,6 +989,125 @@ INSERT INTO data_category (name, is_sensitive) VALUES
     }
   }
 
+  const mapBreach = (now) => (r) => {
+    const rule7 = r.aware_at.slice(0, 10) >= RULE7_FROM;
+    const due = r.extended_to || r.board_due;
+    const reportLate = r.board_report_at ? r.board_report_at > due : now > due;
+    return {
+      id: r.breach_id, collectionId: r.collection_id, kind: r.kind, what: r.what, people: r.people, awareAt: r.aware_at,
+      boardDue: r.board_due, extendedTo: r.extended_to, extensionRef: r.extension_ref, due,
+      containedAt: r.contained_at, containedHow: r.contained_how, peopleToldAt: r.people_told_at, boardToldAt: r.board_told_at,
+      boardReportAt: r.board_report_at, closedAt: r.closed_at, recordedBy: r.username, rule7,
+      // before Rule 7 applies, the Board steps are recommended, not required
+      reportLate: rule7 && reportLate, hoursLeft: r.board_report_at ? null : Math.round((Date.parse(due.replace(" ", "T") + "Z") - Date.parse(now.replace(" ", "T") + "Z")) / 3600000),
+      next: r.closed_at ? null : !r.contained_at ? "contain" : !r.people_told_at ? "tell" : !r.board_told_at ? "board" : !r.board_report_at ? "report" : "close",
+    };
+  };
+
+  /** Lost or leaked personal data (DPDP Rule 7). How many people, never who. Every step once, at a time no later than now. */
+  class BreachDao {
+    constructor(db, user, today, now) { this.db = db; this.user = user; this.today = today || Dates.today(); this.now = now || (today ? today + " 23:59" : Times.now()); }
+    collection(id) {
+      const d = new CollectionDao(this.db, this.user, this.today).findById(id);
+      if (!d) throw new ValidationError("This record does not exist or is not in your club.");
+      return d;
+    }
+    list(collectionId) {
+      this.collection(collectionId);
+      return this.db.all("SELECT b.*, u.username FROM breach b JOIN app_user u ON u.user_id = b.recorded_by WHERE b.collection_id = ? ORDER BY b.breach_id", [Number(collectionId)]).map(mapBreach(this.now));
+    }
+    /** Open breaches the user can see, the ones whose Board report is late first. */
+    open() {
+      const own = this.user.clubId;
+      const rows = this.db.all("SELECT b.*, u.username, e.event_name, c.club_name FROM breach b JOIN data_collection d ON d.collection_id = b.collection_id "
+        + "JOIN event e ON e.event_id = d.event_id JOIN club c ON c.club_id = e.club_id JOIN app_user u ON u.user_id = b.recorded_by "
+        + "WHERE b.closed_at IS NULL " + (own == null ? "" : "AND e.club_id = ? ") + "ORDER BY b.board_due, b.breach_id", own == null ? [] : [own]);
+      const list = rows.map((r) => Object.assign(mapBreach(this.now)(r), { eventName: r.event_name, clubName: r.club_name }));
+      return { list, late: list.filter((b) => b.reportLate).length };
+    }
+    when(value, label, after) {
+      const v = Times.parse(value);
+      if (!v) throw new ValidationError("Choose the date and time " + label + ".");
+      if (v > this.now) throw new ValidationError("The time " + label + " cannot be in the future.");
+      if (after && v < after) throw new ValidationError("The time " + label + " cannot be before the club became aware of the breach (" + Times.format(after) + ").");
+      return v;
+    }
+    text(value, field, min, max) {
+      const v = TextGuard.clean(value);
+      TextGuard.check(field, v);
+      PersonalDataGuard.check(field, v);
+      if (v.length < min || v.length > max) throw new ValidationError(field + " must be " + min + " to " + max + " characters.");
+      return v;
+    }
+    record(b) {
+      const d = this.collection(b.collectionId);
+      if (!b.kind || !BreachKind[b.kind]) throw new ValidationError("Choose what happened.");
+      const what = this.text(b.what, "What happened", 10, 300);
+      const people = Number(b.people);
+      if (!Number.isInteger(people) || people < 1) throw new ValidationError("Enter how many people's data was affected (1 or more).");
+      if (people > d.recordCount) throw new ValidationError("This collection holds " + d.recordCount + " people; " + people + " can't have been affected.");
+      const aware = this.when(b.awareAt, "the club became aware", null);
+      if (aware.slice(0, 10) < d.collectedOn) throw new ValidationError("The club can't have become aware before the data was collected.");
+      try {
+        return this.db.run("INSERT INTO breach (collection_id, kind, what, people, aware_at, board_due, recorded_by) VALUES (?,?,?,?,?,?,?)",
+          [d.id, b.kind, what, people, aware, Times.plusHours(aware, BOARD_HOURS), this.user.id]).id;
+      } catch (e) { throw explain(e, null, null); }
+    }
+    step(id) {
+      const r = this.db.get("SELECT * FROM breach WHERE breach_id = ?", [Number(id)]);
+      if (!r) throw new ValidationError("No such breach.");
+      this.collection(r.collection_id);
+      if (r.closed_at) throw new ValidationError("This breach is closed. Its record is final.");
+      return r;
+    }
+    set(r, sql, params, already) {
+      try {
+        const res = this.db.run("UPDATE breach SET " + sql + " WHERE breach_id = ? AND " + already + " IS NULL AND closed_at IS NULL", params.concat([r.breach_id]));
+        if (res.changes !== 1) throw new ValidationError("That step is already recorded.");
+      } catch (e) { throw explain(e, null, null); }
+    }
+    contain(s) {
+      const r = this.step(s.breachId);
+      if (r.contained_at) throw new ValidationError("Containment is already recorded.");
+      this.set(r, "contained_at = ?, contained_how = ?", [this.when(s.at, "it was contained", r.aware_at), this.text(s.how, "How it was contained", 10, 200)], "contained_at");
+    }
+    tellPeople(s) {
+      const r = this.step(s.breachId);
+      if (r.people_told_at) throw new ValidationError("Telling the people is already recorded.");
+      const items = validateAllDone(TELL_PEOPLE, s.items, "in the message to the affected people");
+      this.set(r, "people_told_at = ?, people_told = ?", [this.when(s.at, "the people were told", r.aware_at), JSON.stringify(items)], "people_told_at");
+    }
+    tellBoard(s) {
+      const r = this.step(s.breachId);
+      if (r.board_told_at) throw new ValidationError("Telling the Board is already recorded.");
+      this.set(r, "board_told_at = ?", [this.when(s.at, "the Board was told", r.aware_at)], "board_told_at");
+    }
+    boardReport(s) {
+      const r = this.step(s.breachId);
+      if (!r.board_told_at) throw new ValidationError("Record telling the Board first (Rule 7(2)(a)); the detailed report comes after.");
+      if (r.board_report_at) throw new ValidationError("The detailed report is already recorded.");
+      const items = validateAllDone(BOARD_REPORT, s.items, "in the detailed report");
+      const at = this.when(s.at, "the detailed report was sent", r.board_told_at);
+      this.set(r, "board_report_at = ?, board_report = ?", [at, JSON.stringify(items)], "board_report_at");
+    }
+    extend(s) {
+      const r = this.step(s.breachId);
+      if (r.extended_to) throw new ValidationError("An extension is already recorded.");
+      if (r.board_report_at) throw new ValidationError("The detailed report is already sent.");
+      const to = Times.parse(s.to);
+      if (!to || to <= r.board_due) throw new ValidationError("The Board's new date must be after the 72-hour deadline (" + Times.format(r.board_due) + ").");
+      this.set(r, "extended_to = ?, extension_ref = ?", [to, this.text(s.ref, "The Board's reference", 3, 80)], "extended_to");
+    }
+    close(s) {
+      const r = this.step(s.breachId);
+      const rule7 = r.aware_at.slice(0, 10) >= RULE7_FROM;
+      if (!r.contained_at || !r.people_told_at || (rule7 && (!r.board_told_at || !r.board_report_at)))
+        throw new ValidationError("A breach closes only when it is contained, the affected people are told" + (rule7 ? ", and the Board has both intimations." : "."));
+      const after = [r.contained_at, r.people_told_at, r.board_told_at, r.board_report_at].filter(Boolean).sort().pop();
+      this.set(r, "closed_at = ?", [this.when(s.at, "it was closed", after)], "closed_at");
+    }
+  }
+
   class ReportDao {
     constructor(db, user, today) { this.db = db; this.user = user; this.today = today || Dates.today(); }
     /** One query, four conditional sums. */
@@ -899,7 +1143,7 @@ INSERT INTO data_category (name, is_sensitive) VALUES
   // ------------------------------------------------------------------ the database console (as thavanai_app: no DROP, ALTER, CREATE or PRAGMA)
   const ALLOWED = /^\s*(select|insert|update|delete|with)\b/i;
   const SECRET_COLS = /\b(password_hash|salt)\b/i;
-  const TABLE_NAMES = /\b(club|app_user|event|data_category|data_collection|collection_category|deletion_log|withdrawal)\b/gi;
+  const TABLE_NAMES = /\b(club|app_user|event|data_category|data_collection|collection_category|deletion_log|withdrawal|breach)\b/gi;
   const FORBIDDEN = /\b(pragma|attach|detach|drop|alter|create|vacuum|reindex|analyze|load_extension|sqlite_master|sqlite_schema|sqlite_sequence)\b/i;
   function consoleRun(db, sql) {
     const s = String(sql || "").trim().replace(/;\s*$/, "");
@@ -1107,6 +1351,7 @@ INSERT INTO data_category (name, is_sensitive) VALUES
     DUE_SOON_DAYS, WITHDRAWAL_DAYS, COPIES, validateCopies, MIGRATION, MAX_RETENTION_DAYS, MAX_DAYS_FROM_EVENT, PersonalDataGuard, PasswordHasher,
     User, Admin, Coordinator, RetentionPolicy, FixedDaysPolicy, AfterEventPolicy, EndOfSemesterPolicy,
     DataCollection, Database, UserDao, ClubDao, EventDao, CategoryDao, CollectionDao, ReportDao,
+    BreachDao, BreachKind, TELL_PEOPLE, BOARD_REPORT, RULE7_FROM, BOARD_HOURS, Times, validateAllDone,
     validateDeletion, consoleRun, SCHEMA, parseCsv, CsvImporter, CSV_COLUMNS
   };
 })(window);

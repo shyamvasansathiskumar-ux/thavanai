@@ -1,6 +1,6 @@
 /*
- * The 61 loophole checks from test/thavanai/test/SelfTest.java, and 15 added in December 2026 for consent
- * withdrawals and the copies checklist, run against a fresh database
+ * The 61 loophole checks from test/thavanai/test/SelfTest.java, 15 added in December 2026 for consent
+ * withdrawals and the copies checklist, and 16 for lost or leaked data (DPDP Rule 7), run against a fresh database
  * filled with the demo data. Each check either does something that must succeed,
  * or tries something that the application or the database must refuse.
  */
@@ -188,6 +188,100 @@
       truth((up.db.exec("PRAGMA table_info(deletion_log)")[0].values.map((r) => r[1])).includes("copies"));
       truth(up.db.exec("SELECT name FROM sqlite_master WHERE name = 'trg_log_needs_copies'").length === 1);
       new T.Database(SQL, up.export()); up.close();
+    });
+
+    section("Lost or leaked data (DPDP Act s.8(6), Rules 2025 Rule 7)");
+    // Two clocks: one breach noticed before Rule 7 applies (13 May 2027), one after, so both sets of rules are checked.
+    const live = codingDao.findAll().find((x) => !x.deleted);
+    const brNow = "2026-12-21 10:00", brDao = new T.BreachDao(db, coding, "2026-12-21", "2026-12-21 18:00");
+    const aware = live.collectedOn > "2026-12-21" ? live.collectedOn + " 09:00" : "2026-12-21 09:00";
+    const tell = Object.fromEntries(T.TELL_PEOPLE.map(([k]) => [k, "done"]));
+    const report = Object.fromEntries(T.BOARD_REPORT.map(([k]) => [k, "done"]));
+    let br = 0;
+    await check("a breach records what happened, how many, when the club became aware, and a 72-hour Board deadline", () => {
+      br = brDao.record({ collectionId: live.id, kind: "SENT_TO_WRONG_PEOPLE", what: "Registration sheet forwarded to a public class group", people: 1, awareAt: aware });
+      const b = brDao.list(live.id).find((x) => x.id === br);
+      equal(b.boardDue, T.Times.plusHours(aware, 72)); equal(b.next, "contain");
+    });
+    await check("a breach can't be noticed in the future, or before the data was collected", async () => {
+      await expectRule(() => brDao.record({ collectionId: live.id, kind: "OTHER", what: "Something went wrong here", people: 1, awareAt: "2026-12-22 09:00" }));
+      await expectRule(() => brDao.record({ collectionId: live.id, kind: "OTHER", what: "Something went wrong here", people: 1, awareAt: "2000-01-01 09:00" }));
+    });
+    await check("more people than the collection holds, or a phone number in the description, is refused", async () => {
+      await expectRule(() => brDao.record({ collectionId: live.id, kind: "OTHER", what: "Sheet left open to anyone", people: live.recordCount + 1, awareAt: aware }));
+      await expectRule(() => brDao.record({ collectionId: live.id, kind: "OTHER", what: "Sheet sent to 98765 43210 by mistake", people: 1, awareAt: aware }));
+    });
+    await check("another club's coordinator can't see or record a breach on this collection", async () => {
+      const other = new T.BreachDao(db, robotics, "2026-12-21", "2026-12-21 18:00");
+      await expectRule(() => other.list(live.id));
+      await expectRule(() => other.record({ collectionId: live.id, kind: "OTHER", what: "Sheet left open to anyone", people: 1, awareAt: aware }));
+    });
+    await check("telling the affected people must cover all five things in Rule 7(1)", async () => {
+      await expectRule(() => brDao.tellPeople({ breachId: br, at: "2026-12-21 11:00", items: { what: "done", contact: "done" } }));
+      expectSqlBlock("UPDATE breach SET people_told_at = '2026-12-21 11:00', people_told = '{\"what\":\"done\"}' WHERE breach_id = " + br);
+    });
+    await check("a step can't be dated before the club became aware, or in the future", async () => {
+      await expectRule(() => brDao.contain({ breachId: br, at: "2026-12-20 08:00", how: "Removed the sheet from the group" }));
+      await expectRule(() => brDao.contain({ breachId: br, at: "2026-12-21 19:00", how: "Removed the sheet from the group" }));
+      expectSqlBlock("UPDATE breach SET contained_at = '2026-12-20 08:00', contained_how = 'Removed the sheet from the group' WHERE breach_id = " + br);
+    });
+    await check("the detailed Board report can't come before the Board is told", async () => {
+      await expectRule(() => brDao.boardReport({ breachId: br, at: "2026-12-21 12:00", items: report }));
+      expectSqlBlock("UPDATE breach SET board_report_at = '2026-12-21 12:00', board_report = '" + JSON.stringify(report) + "' WHERE breach_id = " + br);
+    });
+    await check("before 13 May 2027, a breach closes once contained and the people are told (Board steps recommended)", async () => {
+      await expectRule(() => brDao.close({ breachId: br, at: "2026-12-21 12:00" }));
+      brDao.contain({ breachId: br, at: "2026-12-21 09:30", how: "Deleted the message for everyone and asked members to delete it" });
+      brDao.tellPeople({ breachId: br, at: "2026-12-21 11:00", items: tell });
+      const b = brDao.list(live.id).find((x) => x.id === br);
+      truth(!b.rule7 && !b.reportLate && b.next === "board");
+      brDao.close({ breachId: br, at: "2026-12-21 12:00" });
+    });
+    await check("a recorded step or a closed breach can't be changed or removed, even in SQL", () => {
+      expectSqlBlock("UPDATE breach SET contained_at = '2026-12-21 09:10' WHERE breach_id = " + br);
+      expectSqlBlock("UPDATE breach SET closed_at = NULL WHERE breach_id = " + br);
+      expectSqlBlock("UPDATE breach SET people = 1, what = 'nothing happened at all' WHERE breach_id = " + br);
+      expectSqlBlock("DELETE FROM breach WHERE breach_id = " + br);
+    });
+    await check("a breach can't be inserted with its steps already done, or with its own deadline", () => {
+      expectSqlBlock("INSERT INTO breach (collection_id, kind, what, people, aware_at, board_due, recorded_by, closed_at) VALUES (" + live.id + ", 'OTHER', 'already sorted out', 1, '" + aware + "', '" + T.Times.plusHours(aware, 72) + "', " + coding.id + ", '" + aware + "')");
+      expectSqlBlock("INSERT INTO breach (collection_id, kind, what, people, aware_at, board_due, recorded_by) VALUES (" + live.id + ", 'OTHER', 'a deadline of our choosing', 1, '" + aware + "', '2027-12-31 00:00', " + coding.id + ")");
+    });
+    // after Rule 7: a club that became aware on 1 June 2027
+    const later = new T.BreachDao(db, coding, "2027-06-05", "2027-06-05 12:00");
+    let b7 = 0;
+    await check("from 13 May 2027 the Board steps are required: no close without both intimations", async () => {
+      b7 = later.record({ collectionId: live.id, kind: "DEVICE_LOST", what: "Laptop with the event sheet stolen from the lab", people: 1, awareAt: "2027-06-01 10:00" });
+      later.contain({ breachId: b7, at: "2027-06-01 11:00", how: "Signed the laptop out of the club account and changed the password" });
+      later.tellPeople({ breachId: b7, at: "2027-06-01 15:00", items: tell });
+      await expectRule(() => later.close({ breachId: b7, at: "2027-06-02 10:00" }));
+      expectSqlBlock("UPDATE breach SET closed_at = '2027-06-02 10:00' WHERE breach_id = " + b7);
+    });
+    await check("past 72 hours with no detailed report, the breach shows as late", () => {
+      const b = later.list(live.id).find((x) => x.id === b7);
+      truth(b.rule7 && b.reportLate && b.next === "board");
+      const home = later.open();
+      truth(home.late >= 1 && home.list.some((x) => x.id === b7));
+    });
+    await check("a Board extension must be later than the 72 hours and is recorded once", async () => {
+      await expectRule(() => later.extend({ breachId: b7, to: "2027-06-03 10:00", ref: "DPB/2027/118" }));
+      later.extend({ breachId: b7, to: "2027-06-10 10:00", ref: "DPB/2027/118" });
+      truth(!later.list(live.id).find((x) => x.id === b7).reportLate);
+      expectSqlBlock("UPDATE breach SET extended_to = '2027-12-31 10:00' WHERE breach_id = " + b7);
+    });
+    await check("the detailed report must cover all six things in Rule 7(2)(b); then the breach closes", async () => {
+      later.tellBoard({ breachId: b7, at: "2027-06-01 16:00" });
+      const five = Object.assign({}, report); delete five.people;
+      await expectRule(() => later.boardReport({ breachId: b7, at: "2027-06-04 10:00", items: five }));
+      later.boardReport({ breachId: b7, at: "2027-06-04 10:00", items: report });
+      later.close({ breachId: b7, at: "2027-06-04 12:00" });
+      truth(later.list(live.id).find((x) => x.id === b7).closedAt === "2027-06-04 12:00");
+    });
+    await check("a collection with a breach on record can't be removed, even by the admin", async () => {
+      await expectRule(() => new T.CollectionDao(db, admin, today).delete(live.id));
+    });
+    await check("a sent detailed report can't be erased in SQL", () => {
+      expectSqlBlock("UPDATE breach SET board_report_at = NULL, board_report = NULL WHERE breach_id = " + b7);
     });
 
     section("Database constraints");

@@ -339,6 +339,14 @@
         h("strong", { text: wd.list.length + (wd.list.length === 1 ? " consent withdrawal is" : " consent withdrawals are") + " open" }),
         wd.late ? ", " + wd.late + " past the " + T.WITHDRAWAL_DAYS + "-day target. Oldest: " + wd.list[0].eventName + ", received " + D.format(wd.list[0].receivedOn) + ". Open collections →" : ". Open collections →"));
     }
+    const brs = new T.BreachDao(db, user, today(), T.Times.now()).open();
+    if (brs.list.length) {
+      const b = brs.list[0];
+      extra.push(h("a", { class: "alert", href: "#/collections" },
+        h("strong", { text: brs.list.length + (brs.list.length === 1 ? " breach is" : " breaches are") + " open" }),
+        brs.late ? ", " + brs.late + " past the Board's 72 hours. Open collections →"
+          : ". " + b.eventName + ": " + (b.rule7 && !b.boardReportAt ? "Board report due " + T.Times.format(b.due) + ". " : "") + "Open collections →"));
+    }
     const sens = new T.ReportDao(db, user, today()).sensitivePerClub();
     const sensCard = sens.length ? win("Sensitive data still held", h("p", { class: "small muted", text: "People whose phone number, photo, address, ID or payment details each club still holds (active collections only)." }),
       table([{ label: "Club" }, { label: "People", num: true }], sens.map((r) => h("tr", null, h("td", { text: r.club_name }), h("td", { class: "num", text: String(r.people) }))))) : null;
@@ -385,12 +393,13 @@
       del: h("button", { class: "btn danger", type: "button", text: "Mark as deleted", disabled: true, onclick: () => MarkDeleted(selected) }),
       proof: h("button", { class: "btn", type: "button", text: "View deletion proof", disabled: true, onclick: () => Proof(selected) }),
       wd: h("button", { class: "btn", type: "button", text: "Withdrawals", disabled: true, onclick: () => Withdrawals(selected, load) }),
+      br: h("button", { class: "btn", type: "button", text: "Lost or leaked", disabled: true, onclick: () => Breaches(selected, load) }),
       remove: user.canRemoveEntries() ? h("button", { class: "btn ghost", type: "button", text: "Remove wrong entry", disabled: true, onclick: () => RemoveEntry(selected) }) : null,
       print: h("button", { class: "btn ghost", type: "button", text: "Print", onclick: () => window.print() })
     };
     function sync() {
       const s = !!selected, del = s && selected.deleted;
-      btns.update.disabled = !s || del; btns.del.disabled = !s || del; btns.proof.disabled = !s || !del; btns.wd.disabled = !s;
+      btns.update.disabled = !s || del; btns.del.disabled = !s || del; btns.proof.disabled = !s || !del; btns.wd.disabled = !s; btns.br.disabled = !s;
       if (btns.remove) btns.remove.disabled = !s || del;
       btns.update.title = del ? "This collection is marked as deleted and is locked." : "";
     }
@@ -426,7 +435,7 @@
         h("div", { class: "filters" }, clubSel ? field("Club", clubSel) : null, field("Status", statusSel), field("Search", text)),
         count, tableHost,
         h("p", { class: "small muted", text: "Select a row, then choose an action. Status is worked out from today's date every time. It is never stored." }),
-        h("div", { class: "actions left" }, btns.update, btns.del, btns.wd, btns.proof, btns.remove, btns.print)));
+        h("div", { class: "actions left" }, btns.update, btns.del, btns.wd, btns.br, btns.proof, btns.remove, btns.print)));
   }
 
   // ---------------------------------------------------------------- import from a sheet (CSV)
@@ -636,6 +645,90 @@
         h("p", { class: "eyebrow", text: "Someone asked to withdraw consent" }),
         h("div", { class: "two" }, field("Received on", when), field("How many people", people, "How many, never who.")),
         h("p", { class: "small muted", text: "The DPDP Act (s.6(6)) says \u201cwithin a reasonable time\u201d and sets no number of days. Thavanai's own target is " + T.WITHDRAWAL_DAYS + " days." }),
+        out, h("div", { class: "actions left" }, add))
+    ], [h("button", { class: "btn", type: "button", text: "Close", onclick: () => { closeModal(); if (reload) reload(); } })]);
+  }
+
+  // ---------------------------------------------------------------- lost or leaked (DPDP Rule 7)
+  function allDoneChecklist(legend, list, hint) {
+    const boxes = list.map(([k, label]) => ({ k, box: h("input", { type: "checkbox" }), label }));
+    return {
+      el: h("fieldset", { class: "checks" }, h("legend", { text: legend }),
+        boxes.map((b) => h("label", { class: "check" }, b.box, h("span", { text: b.label }))), hint ? h("small", { class: "hint", text: hint }) : null),
+      value: () => Object.fromEntries(boxes.filter((b) => b.box.checked).map((b) => [b.k, "done"])),
+    };
+  }
+  const STEP_TEXT = { contain: "Contain it", tell: "Tell the affected people", board: "Tell the Board", report: "Send the Board the detailed report", close: "Close" };
+  function Breaches(d, reload) {
+    const dao = new T.BreachDao(db, user, today(), T.Times.now());
+    let list;
+    try { list = dao.list(d.id); } catch (e) { toast(errorText(e), "err"); return; }
+    const nowIn = () => T.Times.now().replace(" ", "T");
+    const line = (label, at, extra) => h("li", { class: at ? "done" : "" }, h("span", { text: (at ? "✓ " : "○ ") + label + (at ? " · " + T.Times.format(at) : "") + (extra || "") }));
+    const rows = list.length ? list.map((b) => h("li", { class: "wd" + (b.reportLate ? " late" : "") },
+      h("strong", { text: T.BreachKind[b.kind].label + " · " + b.people + (b.people === 1 ? " person" : " people") + " · aware " + T.Times.format(b.awareAt) }),
+      h("span", { class: "small", text: b.what }),
+      h("ul", { class: "small steps" },
+        line("Contained", b.containedAt, b.containedHow ? ": " + b.containedHow : ""),
+        line("Affected people told, all five things in Rule 7(1)", b.peopleToldAt),
+        line("Board told (Rule 7(2)(a))" + (b.rule7 ? "" : " · recommended until 13 May 2027"), b.boardToldAt),
+        line("Detailed report to the Board (Rule 7(2)(b)) · due " + T.Times.format(b.due) + (b.extendedTo ? " (extended, " + b.extensionRef + ")" : "") + (b.rule7 ? "" : " · recommended"), b.boardReportAt),
+        line("Closed", b.closedAt)),
+      b.reportLate ? h("p", { class: "small err", text: "Past the Board's deadline." }) : null,
+      b.next ? h("div", { class: "actions left" },
+        h("button", { class: "btn sm primary", type: "button", text: STEP_TEXT[b.next], onclick: () => stepOne(b, b.next) }),
+        !b.boardToldAt && b.next !== "board" && b.next !== "close" ? h("button", { class: "btn sm", type: "button", text: STEP_TEXT.board, onclick: () => stepOne(b, "board") }) : null,
+        !b.extendedTo && !b.boardReportAt ? h("button", { class: "btn sm ghost", type: "button", text: "Board allowed more time", onclick: () => stepOne(b, "extend") }) : null,
+        !b.rule7 && b.next !== "close" && b.containedAt && b.peopleToldAt ? h("button", { class: "btn sm ghost", type: "button", text: "Close (Board steps not yet required)", onclick: () => stepOne(b, "close") }) : null) : null))
+      : [h("li", { class: "small muted", text: "No breach recorded for this collection." })];
+    function stepOne(b, k) {
+      const o = h("div"), at = input({ type: "datetime-local", max: nowIn(), min: b.awareAt.replace(" ", "T"), value: nowIn() });
+      let body = [field(k === "extend" ? "" : "When", at)], run;
+      if (k === "contain") {
+        const how = input({ maxlength: 200, placeholder: "Removed the link, changed the password, asked the group to delete it" });
+        body.push(field("How it was contained", how, "Describe what was done. No names or numbers."));
+        run = () => dao.contain({ breachId: b.id, at: at.value, how: how.value });
+      } else if (k === "tell") {
+        const c = allDoneChecklist("The message to each affected person says", T.TELL_PEOPLE, "Rule 7(1): concise, clear and plain, without delay, through the contact they gave the club.");
+        body.push(c.el); run = () => dao.tellPeople({ breachId: b.id, at: at.value, items: c.value() });
+      } else if (k === "board") {
+        body.push(h("p", { class: "small", text: "Rule 7(2)(a): without delay, a description of the breach (its nature, extent, timing and place) and its likely impact, to the Data Protection Board of India." }));
+        run = () => dao.tellBoard({ breachId: b.id, at: at.value });
+      } else if (k === "report") {
+        const c = allDoneChecklist("The detailed report covers", T.BOARD_REPORT, "Rule 7(2)(b): within 72 hours of becoming aware, or the longer time the Board allows on a written request.");
+        body.push(c.el); run = () => dao.boardReport({ breachId: b.id, at: at.value, items: c.value() });
+      } else if (k === "extend") {
+        const to = input({ type: "datetime-local", min: b.boardDue.replace(" ", "T") }), ref = input({ maxlength: 80, placeholder: "The Board's reference" });
+        body = [field("New date allowed by the Board", to), field("Reference", ref)];
+        run = () => dao.extend({ breachId: b.id, to: to.value, ref: ref.value });
+      } else {
+        body.push(h("p", { class: "small", text: "After this the record is final. Nothing about it can change." }));
+        run = () => dao.close({ breachId: b.id, at: at.value });
+      }
+      modal(k === "extend" ? "Board allowed more time" : STEP_TEXT[k], body.concat([o]),
+        [h("button", { class: "btn", type: "button", text: "Cancel", onclick: () => Breaches(d, reload) }), h("button", { class: "btn primary", type: "button", text: "Record", onclick: () => {
+          o.replaceChildren();
+          try { run(); toast("Recorded."); Breaches(d, reload); } catch (e) { o.append(msgBox("err", errorText(e))); }
+        } })]);
+    }
+    const kind = select(Object.values(T.BreachKind).map((x) => [x.name, x.label]), "SENT_TO_WRONG_PEOPLE");
+    const what = input({ maxlength: 300, placeholder: "The registration sheet was forwarded to a public class group" });
+    const aware = input({ type: "datetime-local", max: nowIn(), min: d.collectedOn + "T00:00", value: nowIn() });
+    const people = input({ type: "number", min: 1, max: d.recordCount, step: 1, value: 1, inputmode: "numeric" });
+    const out = h("div");
+    const add = h("button", { class: "btn primary", type: "button", text: "Record breach", onclick: () => {
+      out.replaceChildren();
+      try { dao.record({ collectionId: d.id, kind: kind.value, what: what.value, people: people.value, awareAt: aware.value }); toast("Breach recorded. The Board's 72 hours run from when the club became aware."); Breaches(d, reload); }
+      catch (e) { out.append(msgBox("err", errorText(e))); }
+    } });
+    modal("Lost or leaked · collection #" + d.id, [
+      h("p", { class: "small", text: d.clubName + " · " + d.eventName + " · " + d.recordCount + " people" }),
+      h("ul", { class: "wd-list" }, rows),
+      h("div", { class: "form" },
+        h("p", { class: "eyebrow", text: "Some of this data was lost, leaked or seen by the wrong people" }),
+        field("What happened", kind), field("In a sentence", what, "Describe it. No names, numbers or links."),
+        h("div", { class: "two" }, field("The club became aware", aware), field("How many people", people, "How many, never who.")),
+        h("p", { class: "small muted", text: "DPDP Rules 2025, Rule 7, applies from 13 May 2027: tell each affected person and the Data Protection Board without delay, and send the Board a detailed report within 72 hours. Before then Thavanai still asks for containment and telling the people, and marks the Board steps recommended. This is not legal advice." }),
         out, h("div", { class: "actions left" }, add))
     ], [h("button", { class: "btn", type: "button", text: "Close", onclick: () => { closeModal(); if (reload) reload(); } })]);
   }

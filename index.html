@@ -129,7 +129,7 @@
       <p class="hero-line">Record what you collect. <span>Delete it on time.</span> <span>Keep the proof.</span></p>
       <div class="hero-cta">
         <a class="btn primary big" href="app.html">Open the live demo <span aria-hidden="true">→</span></a>
-        <a class="btn big" href="tests.html">Run the 76 checks</a>
+        <a class="btn big" href="tests.html">Run the 92 checks</a>
       </div>
       <p class="hero-team">Shyam Sathiskumar · Krithika Sree V R · Skandesh Saran S G</p>
     </div>
@@ -169,7 +169,7 @@
         <span class="chip layer ch1" aria-hidden="true"><span class="bob b4">PBKDF2 · 600,000</span></span>
         <span class="chip layer ch2" aria-hidden="true"><span class="bob b5">CHECK · ≤ 365 days</span></span>
         <span class="chip layer ch3 c-red" aria-hidden="true"><span class="bob b6">TRIGGER · proof locked</span></span>
-        <span class="chip layer ch4 c-green" aria-hidden="true"><span class="bob b7">76 / 76 passed</span></span>
+        <span class="chip layer ch4 c-green" aria-hidden="true"><span class="bob b7">92 / 92 passed</span></span>
       </div>
     </div>
   </div>
@@ -232,7 +232,7 @@
           <li><b>Section 5</b> Tell people what is collected and why</li>
           <li><b>Section 6</b> Consent must be free and specific</li>
           <li><b>Section 8(5)</b> Keep reasonable security safeguards</li>
-          <li><b>Section 8(6)</b> Report a breach</li>
+          <li class="hot"><b>Section 8(6)</b> Report a breach: people and Board, 72-hour report</li>
           <li class="hot"><b>Section 8(7)</b> Erase once the purpose is served</li>
           <li><b>Section 12</b> A right to correction and erasure</li>
         </ul>
@@ -241,7 +241,7 @@
           <li><b>Section 5</b> Tell people what is collected and why</li>
           <li><b>Section 6</b> Consent must be free and specific</li>
           <li><b>Section 8(5)</b> Keep reasonable security safeguards</li>
-          <li><b>Section 8(6)</b> Report a breach</li>
+          <li class="hot"><b>Section 8(6)</b> Report a breach: people and Board, 72-hour report</li>
           <li class="hot"><b>Section 8(7)</b> Erase once the purpose is served</li>
           <li><b>Section 12</b> A right to correction and erasure</li>
         </ul>
@@ -531,7 +531,7 @@
   <svg class="clay clay-check" data-obj="check" viewBox="0 0 200 200" aria-hidden="true" focusable="false"><g class="cf"><circle filter="url(#clay)" fill="url(#gGreen)" cx="100" cy="102" r="66"/><path filter="url(#clay)" stroke="url(#gPaper)" stroke-width="19" stroke-linecap="round" stroke-linejoin="round" fill="none" d="M68 104 L90 126 L134 80"/></g></svg>
     <div class="wrap">
       <p class="eyebrow light">Testing</p>
-      <h2 class="h2 light">We tried to break it 76 ways.</h2>
+      <h2 class="h2 light">We tried to break it 92 ways.</h2>
       <div class="tests rv">
         <pre class="term big-term"><span class="p">$</span> node tools/run-checks.mjs
 <span class="ok">PASS</span> SQL injection in username is refused
@@ -541,14 +541,15 @@
 <span class="ok">PASS</span> leap year: 1 Feb 2028 + 30 = 2 Mar 2028
 <span class="ok">PASS</span> trigger blocks editing the deletion log
 <span class="ok">PASS</span> the data itself can't be marked 'not applicable'
+<span class="ok">PASS</span> from 13 May 2027 the Board steps are required: no close without both intimations
 …
-RESULT: 76 passed, 0 failed</pre>
+RESULT: 92 passed, 0 failed</pre>
         <ul class="tally">
           <li><b>13</b> login and passwords</li><li><b>11</b> input rules</li><li><b>10</b> proof of deletion</li><li><b>7</b> database constraints</li>
-          <li><b>6</b> retention policies</li><li><b>5</b> club scoping</li><li><b>5</b> reports and search</li><li><b>4</b> create, update, delete</li><li><b>15</b> every copy, withdrawals</li>
+          <li><b>6</b> retention policies</li><li><b>5</b> club scoping</li><li><b>5</b> reports and search</li><li><b>4</b> create, update, delete</li><li><b>15</b> every copy, withdrawals</li><li><b>16</b> lost or leaked data</li>
         </ul>
       </div>
-      <div class="cta-row rv"><a class="btn primary big" href="tests.html">Run all 76 in your browser <span aria-hidden="true">→</span></a></div>
+      <div class="cta-row rv"><a class="btn primary big" href="tests.html">Run all 92 in your browser <span aria-hidden="true">→</span></a></div>
     </div>
   </section>
 
@@ -582,13 +583,13 @@ RESULT: 76 passed, 0 failed</pre>
     <p class="end-h">Record what you collect. Delete it on time. Keep the proof.</p>
     <div class="end-row">
       <a class="btn primary" href="app.html">Open the live demo</a>
-      <a class="btn" href="tests.html">Run the 76 checks</a>
+      <a class="btn" href="tests.html">Run the 92 checks</a>
     </div>
     <p class="small muted end-note">Java 17 · Swing · JDBC · MySQL 8. The live demo uses SQLite (sql.js, MIT) in the browser. Fonts: Bricolage Grotesque, Public Sans, Martian Mono and Noto Sans Tamil under the SIL Open Font Licence; see the <a href="licenses/">licences</a>. Demo data is fictional. Thavanai is a record-keeping aid and does not certify legal compliance.</p>
   </div>
 </footer>
 
-<script src="assets/js/engine.js?v=328cfb191a" integrity="sha384-9IHdxrwgGLX4CCicn4krjpBXwdEe2zN3wdnzm8KEQTz5XUfIJzT+O0cHr07Jn+4k"></script>
+<script src="assets/js/engine.js?v=fc45a4304f" integrity="sha384-AYPcNF3zACTomvcAQ4rwKstccDRojvPJhABEhV9qQZ+L0Sp4+eS55D4YITkiW2NG"></script>
 <script src="assets/js/clay3d.js?v=4d6bd614d0" integrity="sha384-mcf9tpFLgazQVcxiabZH8syb/qddyFOVhKyxvYIQZeql2MIYOwqT0S3FbyIqLvRE"></script>
 <script src="assets/js/loader.js?v=8f487d12f0" integrity="sha384-VKN7BrT0Z0RXspRld6dR+1Fetpf39b27jxBTtGVnJ6Q2HOE/jwd0ZfKLxjbV+dfM"></script>
 <script src="assets/js/site.js?v=79933a1bc8" integrity="sha384-XcUEnGvvBgzSPzz5h7VZrIHAtI7TXCxbUAL14wZ4/yWXNrZQY5gRtX3mMUQPIusZ"></script>

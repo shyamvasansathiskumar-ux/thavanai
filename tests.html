@@ -7,10 +7,10 @@
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
 <title>Thavanai test run</title>
-<meta name="description" content="Run Thavanai's 76 loophole tests live: SQL injection, club scoping, input rules, retention policies, locked proof of deletion, triggers and constraints.">
+<meta name="description" content="Run Thavanai's 92 loophole tests live: SQL injection, club scoping, input rules, retention policies, locked proof of deletion, triggers and constraints.">
 <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/css/base.css?v=a655baed97" integrity="sha384-MEEC+G0T7h4B4KaZ3IVXJK8Qs0dbG7vaa+BJNr87CCt/DR/edfZNE6IWBrXrc5vC">
-<link rel="stylesheet" href="assets/css/app.css?v=aef7786a59" integrity="sha384-yw1r3BMRy76ztVZVA7rdze5EUMNHpFOz27lbaxnV285rPKS+7wgcXwdf2AyaVGRw">
+<link rel="stylesheet" href="assets/css/app.css?v=e73af6c0b8" integrity="sha384-9CsNKHu3Ha/Xrz2e+jp4GhsOmDM55y3vbk/LPch23sahc9C7T1/2mJnMDorJ5XWb">
 <link rel="stylesheet" href="assets/css/app-fx.css?v=3258c15b5e" integrity="sha384-sj0a4fqDA5cPtYWY6pLMTb6iyglo1AmEzRlnluRA20y3xwk0qjNeuwPyIrFby1MQ">
 <script src="assets/js/guard.js?v=45addfdf32" integrity="sha384-PrQsl8xrVR86PqE9nZKXEXJhfdWKjc5XTPMA8xArhTSSgZ0NejkZZ/DLik69qf3Z"></script>
 </head>
@@ -21,13 +21,13 @@
     <svg viewBox="0 0 120 120" aria-hidden="true"><path d="M22 30 H78 L100 52 V96 H22 Z"/><circle cx="84" cy="44" r="5"/><rect x="34" y="56" width="44" height="7" rx="2"/><rect x="34" y="69" width="32" height="7" rx="2"/></svg>
     <span><b class="ta">தவணை</b> Thavanai</span>
   </a>
-  <nav class="menu" aria-label="Site"><a href="index.html">Project</a><a href="app.html">Live demo</a><a class="on" href="tests.html" aria-current="page">The 76 checks</a></nav>
+  <nav class="menu" aria-label="Site"><a href="index.html">Project</a><a href="app.html">Live demo</a><a class="on" href="tests.html" aria-current="page">The 92 checks</a></nav>
 </header>
 <main class="view">
   <div class="stack">
     <div class="page-row">
-      <div><p class="eyebrow">SelfTest, ported line by line</p><h1 class="page-h big">We tried to break it 76 ways</h1></div>
-      <button class="btn primary" id="run" type="button">Run the 76 checks</button>
+      <div><p class="eyebrow">SelfTest, ported line by line</p><h1 class="page-h big">We tried to break it 92 ways</h1></div>
+      <button class="btn primary" id="run" type="button">Run the 92 checks</button>
     </div>
     <p class="lead narrowp">Each check builds a fresh database with the demo data, then does something that must work, or tries something the application or the database must refuse. Your demo database is not touched.</p>
     <div class="test-groups" id="groups"></div>
@@ -39,9 +39,9 @@
 </main>
 <footer class="foot"><span>Runs entirely in this tab. Passwords are hashed with PBKDF2 600,000 times for every login check, so it takes a few seconds.</span><span class="foot-links"><a href="index.html">Project site</a><a href="app.html">Live demo</a></span></footer>
 <script src="vendor/sql-wasm.js?v=43a1f4a4e4" integrity="sha384-1fHJox8K973mCCD3PTAOc0ljrAGXD2VeK8zf+vNIdx55pWPULNlpxKMkU8bF4nUd"></script>
-<script src="assets/js/engine.js?v=328cfb191a" integrity="sha384-9IHdxrwgGLX4CCicn4krjpBXwdEe2zN3wdnzm8KEQTz5XUfIJzT+O0cHr07Jn+4k"></script>
+<script src="assets/js/engine.js?v=fc45a4304f" integrity="sha384-AYPcNF3zACTomvcAQ4rwKstccDRojvPJhABEhV9qQZ+L0Sp4+eS55D4YITkiW2NG"></script>
 <script src="assets/js/seed.js?v=4aef6778b6" integrity="sha384-JDkpdIf/UAxWmfOGVhFumdiqofc80Jg0X4HuZblbfqF0CFSjcjLtoZuOw/M4zJr/"></script>
-<script src="assets/js/selftest.js?v=6b753e0c1c" integrity="sha384-l8hpg5qBCdFlTTTRDYA2Ww8iv5lhodZ+4d6grUaERERI6Cz3OW8aW8a1+X5ejrx8"></script>
+<script src="assets/js/selftest.js?v=f6c550d0a1" integrity="sha384-+wkYCNdDOH9w9VNFBWePqH4NX7xrchakp2oqAVJGCXQn/ErP1wsc8R5Sf4yyoPC5"></script>
 <script src="assets/js/tests.js?v=0ae86124cd" integrity="sha384-HURoU9Q38oRK23H13UJzs67e5oIMUF+keOpNwXZA3gW3ai58lrKXkPDGvhijLYK0"></script>
 <script src="assets/js/app-fx.js?v=5db50255fe" integrity="sha384-tjlCVFqvvF9iaJshtZDJLK1MxY4nE0tn9qXwfjxuys70JSkZa/G3Zb9D2Mbp8OpV"></script>
 <script src="assets/js/bg.js?v=dfb3890f54" integrity="sha384-8C1kjCjI1SuYIVIkz12WkTftAQIOWLk6Ke3oaE1MLyS9LlTRlPlOQW8KVvNjvcgl"></script>
